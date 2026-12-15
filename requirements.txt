@@ -1,0 +1,9 @@
+pandas
+requests
+python-dotenv
+tqdm
+lxml
+rapidfuzz
+neo4j
+psycopg2-binary
+jupyter
