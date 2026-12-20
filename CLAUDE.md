@@ -28,6 +28,7 @@ Base paper: MedSumGraph (Kim, Yoo, Jeong, 2026, Artificial Intelligence in Medic
 
 ## Normalization rules (no UMLS or MedDRA licence)
 - **Drugs:** map every drug to an ingredient-level RxCUI using the RxNorm Current Prescribable Content files (public domain). Use the free RxNav API only for lookups not in the files. openFDA labels already carry `openfda.rxcui`.
+- **PubChem** (PUG-REST, free, no key) is an allowed lookup source for compound names, synonyms and UNII codes by CID. SIDER drugs are mapped through it because SIDER's `drug_names.tsv` truncates names to their first token. Stay under 5 requests/s and 400/min, and cache raw responses in `data/raw/pubchem_cache/`.
 - **Reactions:** the reaction vocabulary is the set of MedDRA preferred terms that appear in FAERS (`patient.reaction.reactionmeddrapt`) and SIDER (`meddra_type == "PT"`). Map extracted reaction phrases to this set by exact match, then fuzzy match (rapidfuzz), then embedding similarity. FAERS terms use British spelling (e.g. "diarrhoea").
 - Never write out a standalone MedDRA term list as a project artifact; storing terms on graph edges is fine.
 

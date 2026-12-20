@@ -1,0 +1,53 @@
+stitch_id,sider_name,rxcui,ingredient,decision,note
+CID100163158,,,,exclude,"combination product, out of single-ingredient scope"
+CID123682309,,,,exclude,"combination product, out of single-ingredient scope"
+CID109940864,Benicar-HCT,,,exclude,"combination product, out of single-ingredient scope"
+CID100107694,Diane-35,,,exclude,"combination product, out of single-ingredient scope"
+CID103080904,Estrofem,,,exclude,"combination product, out of single-ingredient scope"
+CID100208920,NuvaRing,,,exclude,"combination product, out of single-ingredient scope"
+CID109831783,Stalevo,,,exclude,"combination product, out of single-ingredient scope"
+CID100024706,Triphasil,,,exclude,"combination product, out of single-ingredient scope"
+CID105273759,abacavir-lamivudine,,,exclude,"combination product, out of single-ingredient scope"
+CID103081276,fluticasone/salmeterol,,,exclude,"combination product, out of single-ingredient scope"
+CID100024748,glucose,,,exclude,PubChem record is a carmellose (carboxymethylcellulose) mixture; label unreliable
+CID109831761,irbesartan-hydrochlorothiazide,,,exclude,"combination product, out of single-ingredient scope"
+CID100104778,levodopa/carbidopa,,,exclude,"combination product, out of single-ingredient scope"
+CID100358641,trimethoprim-sulfamethoxazole,,,exclude,"combination product, out of single-ingredient scope"
+CID100160352,zidovudine/lamivudine,,,exclude,"combination product, out of single-ingredient scope"
+CID100065370,Glat,214582,glatiramer,use_manual,PubChem record is the amino-acid mixture of glatiramer
+CID116129629,LY146032,22299,daptomycin,use_manual,LY146032 is the development code of daptomycin
+CID100057166,Photofrin,23066,dihematoporphyrin ether,use_manual,Photofrin = porfimer sodium (RxNorm IN dihematoporphyrin ether)
+CID100005645,UDCA,62427,ursodeoxycholate,use_manual,UDCA = ursodiol (RxNorm IN ursodeoxycholate); stereo CIDs disagreed
+CID103081884,copolymer,214582,glatiramer,use_manual,PubChem title Glatiramer (acetate); no route matched
+CID100003032,diclofenac,3355,diclofenac,use_manual,PubChem title is the Arthrotec combination (diclofenac/misoprostol); SIDER drug is diclofenac
+CID100000271,calcium,1316581,calcium ion,use_pubchem,"SIDER name 'calcium' -> calcium; PubChem title: Calcium Cation; RxNorm split pair, merged in Phase 3 via logs/rxcui_splits.csv"
+CID100002551,carbachol,1546387,carbamoylcholine,use_pubchem,"SIDER name 'carbachol' -> carbachol; PubChem title: Carbamylcholine; RxNorm split pair, merged in Phase 3 via logs/rxcui_splits.csv"
+CID100000085,carnitine,42955,levocarnitine,use_pubchem,SIDER name 'carnitine' -> carnitine; PubChem title: (-)-Carnitine
+CID100003780,isosorbide,6058,isosorbide dinitrate,use_pubchem,SIDER name 'isosorbide' -> isosorbide; PubChem title: Isosorbide dinitrate mixture
+CID100011125,lithium,42351,lithium carbonate,use_pubchem,SIDER name 'lithium' -> lithium; PubChem title: Lithium Carbonate
+CID100028486,lithium,1546265,lithium cation,use_pubchem,"SIDER name 'lithium' -> lithium; PubChem title: Lithium Cation; RxNorm split pair, merged in Phase 3 via logs/rxcui_splits.csv"
+CID100054808,loteprednol,52177,loteprednol etabonate,use_pubchem,SIDER name 'loteprednol' -> loteprednol; PubChem title: Loteprednol Etabonate
+CID100000888,magnesium,1426853,magnesium cation,use_pubchem,"SIDER name 'magnesium' -> magnesium; PubChem title: Magnesium Cation; RxNorm split pair, merged in Phase 3 via logs/rxcui_splits.csv"
+CID100004033,nitrogen,6674,mechlorethamine,use_pubchem,SIDER name 'nitrogen' -> nitrogen; PubChem title: Mechlorethamine
+CID100000813,potassium,1318915,potassium ion,use_pubchem,"SIDER name 'potassium' -> potassium; PubChem title: Potassium Cation; RxNorm split pair, merged in Phase 3 via logs/rxcui_splits.csv"
+CID100024450,potassium,55018,dibasic potassium phosphate,use_pubchem,"SIDER name 'potassium' -> potassium; PubChem title: Potassium Phosphate, Dibasic"
+CID100022502,procaine,7980,penicillin G,use_pubchem,"SIDER name 'procaine' -> procaine; PubChem title: 4-Thia-1-azabicyclo(3.2.0)heptane-2-carboxylic acid, 3,3-dimethyl-7-oxo-6-((phenylacetyl)amino)-(2S,5R,6R)-, compd. with 2-(diethylamino)ethyl 4-aminobenzoate, hydrate (1:1:1); penicillin G procaine is a PIN of IN penicillin G"
+CID100024087,selenium,36345,selenium sulfide,use_pubchem,SIDER name 'selenium' -> selenium; PubChem title: Selenium Sulfide
+CID100003737,sodium,1546451,iothalamic acid,use_pubchem,SIDER name 'sodium' -> sodium; PubChem title: Iothalamic Acid
+CID100005238,sodium,9884,sodium iodide,use_pubchem,SIDER name 'sodium' -> sodium; PubChem title: Sodium Iodide
+CID100010340,sodium,36685,sodium carbonate,use_pubchem,SIDER name 'sodium' -> sodium; PubChem title: Sodium Carbonate
+CID100061475,sodium,1546411,thiosulfate,use_pubchem,SIDER name 'sodium' -> sodium; PubChem title: Sodium Thiosulfate Pentahydrate
+CID100003007,amphetamine,725,amphetamine,use_sider_name,PubChem proposed dextroamphetamine (title: Dextroamphetamine Sulfate); SIDER name kept
+CID100002369,betaxolol,1520,betaxolol,use_sider_name,PubChem proposed levobetaxolol (title: Levobetaxolol Hydrochloride); SIDER name kept
+CID100002474,bupivacaine,1815,bupivacaine,use_sider_name,PubChem proposed levobupivacaine (title: Levobupivacaine); SIDER name kept
+CID100002725,chlorpheniramine,2400,chlorpheniramine,use_sider_name,PubChem proposed dexchlorpheniramine (title: Dexchlorpheniramine); SIDER name kept
+CID100002771,citalopram,2556,citalopram,use_sider_name,PubChem proposed escitalopram (title: Escitalopram); SIDER name kept
+CID100062816,colestipol,2685,colestipol,use_sider_name,PubChem proposed alseroxylon (title: Alseroxylon); SIDER name kept
+CID100003382,fluocinonide,4462,fluocinonide,use_sider_name,PubChem proposed fluocinolone (title: Metosyn); SIDER name kept
+CID100000206,glucose,4850,glucose,use_sider_name,PubChem proposed alpha-d-glucopyranose (title: alpha-D-Glucose monohydrate); SIDER name kept
+CID100003883,lansoprazole,17128,lansoprazole,use_sider_name,PubChem proposed dexlansoprazole (title: Dexlansoprazole); SIDER name kept
+CID100004542,levonorgestrel,6373,levonorgestrel,use_sider_name,PubChem proposed norgestrel (title: Norgestrel); SIDER name kept
+CID100055480,milnacipran,588250,milnacipran,use_sider_name,PubChem proposed levomilnacipran (title: Levomilnacipran Hydrochloride); SIDER name kept
+CID100004236,modafinil,30125,modafinil,use_sider_name,PubChem proposed armodafinil (title: Armodafinil); SIDER name kept
+CID100004583,ofloxacin,7623,ofloxacin,use_sider_name,PubChem proposed levofloxacin (title: Levofloxacin); SIDER name kept
+CID100001134,thymidine,1372538,doxribtimine,use_sider_name,PubChem proposed telbivudine (title: Telbivudine); SIDER name kept
