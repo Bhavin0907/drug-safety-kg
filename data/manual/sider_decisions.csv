@@ -51,3 +51,4 @@ CID100055480,milnacipran,588250,milnacipran,use_sider_name,PubChem proposed levo
 CID100004236,modafinil,30125,modafinil,use_sider_name,PubChem proposed armodafinil (title: Armodafinil); SIDER name kept
 CID100004583,ofloxacin,7623,ofloxacin,use_sider_name,PubChem proposed levofloxacin (title: Levofloxacin); SIDER name kept
 CID100001134,thymidine,1372538,doxribtimine,use_sider_name,PubChem proposed telbivudine (title: Telbivudine); SIDER name kept
+CID109810131,ceftaroline,1040004,ceftaroline fosamil,use_pubchem,"PubChem record (Title) is ceftaroline fosamil, the marketed prodrug; the sider_name tiebreak had picked ceftaroline (1040005). Found in Phase 1 step 3 via DrugCentral (structure 4169, UNII 7P6FQA5D21 -> 1040004); see drugcentral_decisions.csv"

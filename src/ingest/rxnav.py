@@ -81,3 +81,9 @@ def ingredients_of(rxcui: str) -> list[tuple[str, str]]:
         for c in g.get("conceptProperties", []) or []:
             out.append((c["rxcui"], c["name"]))
     return sorted(set(out))
+
+
+def concept_name(rxcui: str) -> tuple[str | None, str | None]:
+    """(name, tty) of any RxCUI, active or not, from its history status."""
+    a = (_get(f"rxcui/{rxcui}/historystatus.json", {}).get("rxcuiStatusHistory") or {}).get("attributes") or {}
+    return a.get("name") or None, a.get("tty") or None
