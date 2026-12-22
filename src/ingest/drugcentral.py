@@ -41,7 +41,7 @@ import psycopg2
 from dotenv import load_dotenv
 
 from src.ingest import rxnav
-from src.ingest.common import LOGS, PROCESSED, RAW, get_logger
+from src.ingest.common import LOGS, PROCESSED, RAW, get_logger, start_logging
 
 SNAP = RAW / "drugcentral"
 MANUAL = PROCESSED.parent / "manual" / "drugcentral_decisions.csv"  # tracked in git; applied last
@@ -231,7 +231,8 @@ def apply_manual(dmap: pd.DataFrame) -> pd.DataFrame:
     bad = set(man.decision) - {"accept", "keep_dropped"}
     if bad:
         raise ValueError(f"unknown decisions in {MANUAL}: {bad}")
-    dmap = dmap.assign(decided_by="rule", manual_reason=None)
+    dmap = dmap.assign(kept_by_rule=dmap.kept, decided_by="rule", manual_reason=None, manual_redundant=None)
+    n_red = 0
     for r in man.itertuples(index=False):
         hit = dmap.index[(dmap.stitch_id == r.stitch_id) & (dmap.struct_id == r.struct_id)]
         if len(hit) != 1:
@@ -241,13 +242,20 @@ def apply_manual(dmap: pd.DataFrame) -> pd.DataFrame:
             raise ValueError(f"manual decision for {r.stitch_id} names ingredient {r.ingredient_rxcui}, "
                              f"current mapping is {dmap.at[i, 'ingredient_rxcui']}")
         want = r.decision == "accept"
-        if bool(dmap.at[i, "kept"]) == want:
+        redundant = bool(dmap.at[i, "kept"]) == want
+        n_red += redundant
+        marked = str(getattr(r, "redundant_with_rules", "")).strip().lower() == "true"
+        if "redundant_with_rules" in man and marked != redundant:
+            log.warning("  redundant_with_rules for %s struct %s is %s in the file, %s in this run",
+                        r.stitch_id, r.struct_id, marked, redundant)
+        if redundant:
             log.info("  manual %s: %s -> struct %s %s already %s by rule (no change)", r.decision, r.sider_name,
                      r.struct_id, r.struct_name, "kept" if want else "dropped")
         else:
             log.info("  manual %s: %s -> struct %s %s (%s)", r.decision, r.sider_name, r.struct_id, r.struct_name,
                      dmap.at[i, "struct_check"])
-        dmap.loc[i, ["kept", "decided_by", "manual_reason"]] = [want, "manual", r.reason]
+        dmap.loc[i, ["kept", "decided_by", "manual_reason", "manual_redundant"]] = [want, "manual", r.reason, redundant]
+    log.info("manual decisions redundant with the automatic rules: %d of %d", n_red, len(man))
     return dmap
 
 
@@ -304,6 +312,39 @@ def main(refresh: bool) -> None:
     by_unii = idf[idf.id_type == "UNII"].groupby("identifier").struct_id.agg(set).to_dict()
     by_cid = idf[idf.id_type == "PUBCHEM_CID"].groupby("identifier").struct_id.agg(set).to_dict()
 
+    # ---- 4th route (struct_unii_rxnav): the structure's own UNII -> RxNav -> ingredient ----
+    # Uses DrugCentral's direct UNII rows only (parent_match UNIIs name a related concept).
+    urows = idf[(idf.id_type == "UNII") & ~idf.parent_match.fillna(False).astype(bool)]
+    uniis = sorted(set(urows.identifier))
+    unii_ings: dict[str, set[str]] = {}
+    for i, u in enumerate(uniis, 1):
+        ings: set[str] = set()
+        for rx in rxnav.unii_rxcuis(u):
+            if rx not in resolved:
+                if rx in local:
+                    resolved[rx] = local[rx]
+                else:
+                    got = rxnav.ingredients_of(rx)
+                    resolved[rx] = {r for r, _ in got}
+                    for r, nm in got:
+                        ing_name.setdefault(r, nm)
+            ings |= resolved[rx]
+        unii_ings[u] = ings
+        if i % 250 == 0 or i == len(uniis):
+            log.info("resolved %d / %d structure UNIIs via RxNav; RxNav %s", i, len(uniis), rxnav.stats)
+    struct_unii_ings: dict[int, set[str]] = {}
+    for u, sid in zip(urows.identifier, urows.struct_id):
+        struct_unii_ings.setdefault(sid, set()).update(unii_ings[u])
+    by_struct_unii: dict[str, set[int]] = {}
+    for sid, ings in struct_unii_ings.items():
+        for ing in ings:
+            by_struct_unii.setdefault(ing, set()).add(sid)
+    both = [sid for sid in struct_ings if struct_ings[sid] and struct_unii_ings.get(sid)]
+    disjoint = [sid for sid in both if not struct_ings[sid] & struct_unii_ings[sid]]
+    log.info("structure UNIIs resolving to an ingredient: %d of %d; structures with an ingredient from both direct "
+             "RxCUI and own UNII: %d, of which disjoint: %d", sum(bool(v) for v in unii_ings.values()), len(uniis),
+             len(both), len(disjoint))
+
     # ---- drug -> structure map ----
     ids = drug_ids(d)
     names = t["structures"].set_index("id").name
@@ -312,15 +353,23 @@ def main(refresh: bool) -> None:
         x = ids.loc[r.stitch_id]
         hits = {"rxnorm": by_ing.get(r.ingredient_rxcui, set()),
                 "unii": set().union(*[by_unii.get(u, set()) for u in x.uniis]) if x.uniis else set(),
-                "pubchem": set().union(*[by_cid.get(c, set()) for c in x.cids])}
+                "pubchem": set().union(*[by_cid.get(c, set()) for c in x.cids]),
+                "struct_unii": by_struct_unii.get(r.ingredient_rxcui, set())}
         via_parent = by_parent_ing.get(r.ingredient_rxcui, set())
         for sid in sorted(set().union(*hits.values(), via_parent)):
             s_ings = struct_ings.get(sid, set())
             parents = sorted(struct_parent.get(sid, set()))
+            u_ings = struct_unii_ings.get(sid, set())
             via_unii = sid in hits["unii"]
-            if s_ings:
-                check = "same_ingredient" if r.ingredient_rxcui in s_ings else "other_ingredient"
-                kept = check == "same_ingredient"
+            # A structure-side identity (direct RxCUI or own UNII) naming another ingredient drops the row.
+            conflict = "+".join(n for n, ings in (("rxnorm", s_ings), ("struct_unii", u_ings))
+                                if ings and r.ingredient_rxcui not in ings) or None
+            if conflict:
+                check, kept = "other_ingredient", False
+            elif r.ingredient_rxcui in s_ings:
+                check, kept = "same_ingredient", True
+            elif r.ingredient_rxcui in u_ings:  # no direct RxCUI agrees, the structure's own UNII does
+                check, kept = "same_ingredient_unii", True
             elif parents:  # only a parent-concept RxCUI: kept only with a UNII match
                 check, kept = "parent_only", via_unii
             else:
@@ -328,9 +377,11 @@ def main(refresh: bool) -> None:
             rows.append(dict(stitch_id=r.stitch_id, sider_name=r.sider_name, ingredient_rxcui=r.ingredient_rxcui,
                              ingredient_name=r.ingredient_name, struct_id=sid, struct_name=names.get(sid),
                              via_rxnorm=sid in hits["rxnorm"], via_unii=via_unii,
-                             via_pubchem=sid in hits["pubchem"], n_routes=sum(sid in h for h in hits.values()),
+                             via_pubchem=sid in hits["pubchem"], via_struct_unii=sid in hits["struct_unii"],
+                             n_routes=sum(sid in h for h in hits.values()),
                              struct_ingredients=",".join(sorted(s_ings)) or None,
-                             match_via_parent=check == "parent_only" and sid in via_parent,
+                             struct_unii_ingredients=",".join(sorted(u_ings)) or None, conflict_source=conflict,
+                             match_via_parent=not s_ings and bool(parents) and sid in via_parent,
                              parent_rxcui=",".join(parents) or None,
                              parent_name="; ".join(str(rxnav.concept_name(p)[0]) for p in parents) or None,
                              parent_ingredients=",".join(sorted(set().union(*[resolved.get(p, set()) for p in parents])))
@@ -348,8 +399,9 @@ def main(refresh: bool) -> None:
              int((per_drug.n_kept > 1).sum()), int((per_drug.n_all > per_drug.n_kept).sum()))
     log.info("struct_check counts (all candidate rows): %s", dmap.struct_check.value_counts().to_dict())
     dk = kept.drop_duplicates("stitch_id")
-    for col in ("via_rxnorm", "via_unii", "via_pubchem"):
+    for col in ("via_rxnorm", "via_unii", "via_pubchem", "via_struct_unii"):
         log.info("drugs matched via %s: %d", col[4:], int(kept.groupby("stitch_id")[col].any().sum()))
+    log.info("dropped rows by conflict source: %s", dmap.conflict_source.value_counts().to_dict())
     po = dmap[dmap.struct_check == "parent_only"]
     log.info("parent_only rows: %d (kept %d); of which match_via_parent (inherited): %d (kept %d)", len(po),
              int(po.kept.sum()), int(po.match_via_parent.sum()), int((po.match_via_parent & po.kept).sum()))
@@ -358,8 +410,9 @@ def main(refresh: bool) -> None:
                  "kept" if r.kept else "dropped", ", inherited" if r.match_via_parent else "", r.sider_name,
                  r.ingredient_name, r.struct_id, r.struct_name, r.parent_rxcui, r.parent_name, r.via_unii)
     for r in dmap[~dmap.kept & (dmap.struct_check != "parent_only")].itertuples():
-        log.info("  dropped: %s (%s) -> struct %s %s resolves to %s", r.sider_name, r.ingredient_name,
-                 r.struct_id, r.struct_name, r.struct_ingredients)
+        log.info("  dropped: %s (%s) -> struct %s %s; conflict %s; RxCUI -> %s, own UNII -> %s", r.sider_name,
+                 r.ingredient_name, r.struct_id, r.struct_name, r.conflict_source, r.struct_ingredients,
+                 r.struct_unii_ingredients)
     unmatched = d[~d.stitch_id.isin(kept.stitch_id)]
     log.info("unmatched drugs (%d): %s", len(unmatched),
              sorted(f"{a} -> {b}" for a, b in zip(unmatched.sider_name, unmatched.ingredient_name)))
@@ -423,6 +476,7 @@ def main(refresh: bool) -> None:
 
 
 if __name__ == "__main__":
+    start_logging(log)
     ap = argparse.ArgumentParser()
     ap.add_argument("--refresh", action="store_true", help="re-download the DrugCentral snapshot")
     main(ap.parse_args().refresh)

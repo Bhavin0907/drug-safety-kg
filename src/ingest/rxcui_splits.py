@@ -21,15 +21,19 @@ from __future__ import annotations
 import pandas as pd
 
 from src.ingest import rxnav
-from src.ingest.common import LOGS, PROCESSED, get_logger, norm_name
+from src.ingest.common import LOGS, PROCESSED, get_logger, start_logging, norm_name
 
 log = get_logger("rxcui_splits")
 ION_WORDS = ("ion", "cation", "anion")
-# Pairs observed in the Step 2 SIDER-name conflict review (same compound, two INs).
+# Curated pairs (same compound, two INs), with where they were found.
+S2 = "Phase 1 step 2: SIDER-name conflict review"
+S3 = "Phase 1 step 3: DrugCentral structure UNII vs RxCUI conflict"
 CURATED = [
-    ("mesna", "2-mercaptoethanesulfonic acid", "duplicate_ingredient"),
-    ("carbachol", "carbamoylcholine", "duplicate_ingredient"),
-    ("loteprednol", "loteprednol etabonate", "ester_vs_parent"),
+    ("mesna", "2-mercaptoethanesulfonic acid", "duplicate_ingredient", S2),
+    ("carbachol", "carbamoylcholine", "duplicate_ingredient", S2),
+    ("loteprednol", "loteprednol etabonate", "ester_vs_parent", S2),
+    ("meclofenamate", "meclofenamic acid", "duplicate_ingredient", S3),
+    ("risedronate", "risedronic acid", "duplicate_ingredient", S3),
 ]
 
 
@@ -52,11 +56,11 @@ def main() -> None:
             if base in names and names[base] != rx:
                 rows.append(dict(rxcui_a=names[base], name_a=base, rxcui_b=rx, name_b=nm,
                                  split_type="element_vs_ion", evidence="name pattern over RxNorm INs"))
-    for a, b, kind in CURATED:
+    for a, b, kind, evidence in CURATED:
         rx_a = names.get(a) or next(iter(rxnav.exact_rxcuis(a)), None)
         rx_b = names.get(b) or next(iter(rxnav.exact_rxcuis(b)), None)
         rows.append(dict(rxcui_a=rx_a, name_a=a, rxcui_b=rx_b, name_b=b, split_type=kind,
-                         evidence="Phase 1 step 2: SIDER-name conflict review"))
+                         evidence=evidence))
     out = pd.DataFrame(rows).drop_duplicates(["rxcui_a", "rxcui_b"]).sort_values(["split_type", "name_a"])
     out["in_sider"] = out.rxcui_a.isin(set(d.ingredient_rxcui) | set(d.proposed_ingredient_rxcui)) | \
         out.rxcui_b.isin(set(d.ingredient_rxcui) | set(d.proposed_ingredient_rxcui))
@@ -66,4 +70,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    start_logging(log)
     main()

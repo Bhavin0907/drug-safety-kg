@@ -14,17 +14,22 @@ LOGS = REPO_ROOT / "logs"
 
 
 def get_logger(name: str) -> logging.Logger:
-    """Log to stdout and to logs/<name>.log (overwritten on each run)."""
-    LOGS.mkdir(exist_ok=True)
+    """Module logger. Importing a module must not touch its log file, so handlers are
+    attached only by start_logging(), called from the script's __main__ block."""
     logger = logging.getLogger(name)
     logger.setLevel(logging.INFO)
+    return logger
+
+
+def start_logging(logger: logging.Logger) -> None:
+    """Log to stdout and to logs/<name>.log (overwritten on each run of the script)."""
+    LOGS.mkdir(exist_ok=True)
     logger.handlers.clear()
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
     for h in (logging.StreamHandler(sys.stdout),
-              logging.FileHandler(LOGS / f"{name}.log", mode="w", encoding="utf-8")):
+              logging.FileHandler(LOGS / f"{logger.name}.log", mode="w", encoding="utf-8")):
         h.setFormatter(fmt)
         logger.addHandler(h)
-    return logger
 
 
 _WS = re.compile(r"\s+")

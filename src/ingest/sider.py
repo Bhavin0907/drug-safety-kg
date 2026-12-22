@@ -69,7 +69,7 @@ import pandas as pd
 from rapidfuzz import fuzz, process
 
 from src.ingest import pubchem, rxnav
-from src.ingest.common import ELEMENTS, PROCESSED, RAW, get_logger, norm_name, strip_salt
+from src.ingest.common import ELEMENTS, PROCESSED, RAW, get_logger, start_logging, norm_name, strip_salt
 
 SIDER = RAW / "sider"
 RXNAV_SYNONYMS = 10    # name-like synonyms sent to RxNav when the local lookup finds nothing
@@ -552,4 +552,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    start_logging(log)
     main()

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from src.ingest.common import PROCESSED, RAW, get_logger, norm_name
+from src.ingest.common import PROCESSED, RAW, get_logger, start_logging, norm_name
 
 RRF = RAW / "rxnorm" / "rrf"
 log = get_logger("rxnorm_lookup")
@@ -162,4 +162,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    start_logging(log)
     main()

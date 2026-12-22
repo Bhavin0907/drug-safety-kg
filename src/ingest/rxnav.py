@@ -39,7 +39,13 @@ def _get(path: str, params: dict) -> dict:
         if wait > 0:
             time.sleep(wait)
         _last = time.monotonic()
-        r = _session.get(f"{BASE}/{path}", params=params, timeout=30)
+        try:
+            r = _session.get(f"{BASE}/{path}", params=params, timeout=30)
+        except (requests.ConnectionError, requests.Timeout) as e:  # network errors: back off and retry too
+            backoff = 2 ** attempt
+            log.warning("RxNav %s for %s; retrying in %ss", type(e).__name__, key, backoff)
+            time.sleep(backoff)
+            continue
         if r.status_code == 429 or r.status_code >= 500:
             backoff = 2 ** attempt
             log.warning("RxNav %s for %s; retrying in %ss", r.status_code, key, backoff)
@@ -87,3 +93,20 @@ def concept_name(rxcui: str) -> tuple[str | None, str | None]:
     """(name, tty) of any RxCUI, active or not, from its history status."""
     a = (_get(f"rxcui/{rxcui}/historystatus.json", {}).get("rxcuiStatusHistory") or {}).get("attributes") or {}
     return a.get("name") or None, a.get("tty") or None
+
+
+def unii_codes(rxcui: str) -> list[str]:
+    """UNII codes RxNorm records for a concept (allProperties, prop=codes)."""
+    d = _get(f"rxcui/{rxcui}/allProperties.json", {"prop": "codes"})
+    props = ((d.get("propConceptGroup") or {}).get("propConcept")) or []
+    return sorted({p["propValue"] for p in props if p.get("propName") == "UNII_CODE"})
+
+
+def related(rxcui: str, tty: str) -> list[tuple[str, str]]:
+    """(rxcui, name) of concepts of the given TTY related to rxcui (e.g. tty="SCD")."""
+    d = _get(f"rxcui/{rxcui}/related.json", {"tty": tty})
+    out = []
+    for g in (d.get("relatedGroup") or {}).get("conceptGroup", []) or []:
+        for c in g.get("conceptProperties", []) or []:
+            out.append((c["rxcui"], c["name"]))
+    return sorted(set(out))
