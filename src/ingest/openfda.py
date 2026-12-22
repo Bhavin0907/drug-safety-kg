@@ -29,6 +29,14 @@ _last = 0.0
 stats = {"cache_hits": 0, "live_requests": 0}
 
 
+class OpenFDAError(RuntimeError):
+    """HTTP error from openFDA; the message names the query but not the URL or API key."""
+
+    def __init__(self, status: int, query: str):
+        super().__init__(f"openFDA HTTP {status} for {query}")
+        self.status = status
+
+
 def get(endpoint: str, params: dict, cache_dir: Path) -> dict:
     """GET {BASE}/{endpoint}.json with params; returns the JSON body ({} results on 404)."""
     global _last
@@ -60,8 +68,9 @@ def get(endpoint: str, params: dict, cache_dir: Path) -> dict:
             continue
         if r.status_code == 404:  # NOT_FOUND = no matching records
             data = {"meta": None, "results": []}
+        elif r.status_code >= 400:  # never let the URL (which carries the API key) reach a log or traceback
+            raise OpenFDAError(r.status_code, key)
         else:
-            r.raise_for_status()
             data = r.json()
         stats["live_requests"] += 1
         f.write_text(json.dumps({"request": key, "response": data}), encoding="utf-8")
