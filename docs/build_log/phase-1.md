@@ -1,8 +1,36 @@
 # Phase 1: Data Ingestion and Cleaning
 
-*Draft in progress. The full entry is written at the end of Phase 1; the notes below are collected step by step.*
+## What was built
 
-## Working notes
+Phase 1 turns six public sources into cleaned, identifier-normalized tables (Parquet, `data/processed/`), each produced by a re-runnable, logged script in `src/ingest/`. Every drug is resolved to an ingredient-level RxNorm concept (RxCUI); every row that will later become a graph relationship carries its source, source version or date, and a reference back to the original record (Novelty 1). The drug universe is the set of drugs with side-effect data in SIDER, mapped to RxNorm in Step 2; the other sources are attached to that universe by identifiers rather than names wherever possible, and every name-based or manual decision is flagged and recorded in version-controlled files (`data/manual/`).
+
+| Step | Script | Purpose |
+|---|---|---|
+| 1 | `rxnorm_lookup.py` | Name and concept lookup from RxNorm to ingredient RxCUI |
+| 2 | `sider.py` | SIDER drugs, side effects, frequencies, indications; drug mapping through PubChem |
+| 3 | `drugcentral.py` | DrugCentral snapshot; structures matched to SIDER drugs; targets, indications, classes, interactions |
+| 4 | `fda_labels.py` | One current FDA label per ingredient from openFDA |
+| 5 | `faers.py` | FAERS report counts from openFDA count queries |
+| 6 | `ddi2013.py` | DDIExtraction 2013 corpus tables (evaluation only) |
+
+## Dataset statistics
+
+All figures come from the logged runs of the scripts above (`logs/*.log`). Coverage is measured against the drug universe: 1,321 SIDER drugs with side-effect data that map to 1,259 distinct RxNorm ingredients.
+
+| Source (version) | Access | Main tables (rows) | Drug coverage |
+|---|---|---|---|
+| RxNorm Current Prescribable Content | RRF files | 248,232 concept rows; lookup of 19,882 names over 12,684 resolved concepts | Normalization backbone |
+| SIDER 4.1 (2015) | Files | 145,321 drug–side-effect pairs (4,251 MedDRA PTs); 152,035 frequency rows; 15,560 indication rows | 1,321 of 1,430 SIDER drugs mapped to RxNorm (92.4%), carrying 136,761 pairs (94.1%) |
+| DrugCentral (release 56, 2026-09-02) | Public PostgreSQL, 14-table snapshot | 12,875 target activities; 30,191 indication/contraindication/off-label rows; 16,344 class rows; 7,466 class-level interactions | 1,271 / 1,321 drugs (96.2%); 1,209 / 1,259 ingredients |
+| FDA drug labels (openFDA, effective 2019–2027) | `/drug/label` | 1,019 labels; boxed warning 331, contraindications 963, warnings 974, interactions 735, adverse reactions 964, mechanism 558 | 1,019 / 1,259 ingredients (80.9%); 1,074 / 1,321 drugs (81.3%); 94.1% of Prescribable ingredients |
+| FAERS (openFDA release 2026-10-28, through 2026 Q3) | `/drug/event` count queries | 21,054,159 reports; 971,069 drug–term counts; 14,305 term totals | 1,205 / 1,259 ingredients (95.7%; 204 by flagged name match); 1,266 / 1,321 drugs (95.8%) |
+| DDIExtraction 2013 | XML corpus | 1,017 documents; 8,940 sentences; 18,491 entity mentions; 34,449 candidate pairs (5,000 positive) | Evaluation benchmark, not linked to the graph |
+
+Across the three sources attached to SIDER's drugs, 1,048 of the 1,321 drugs (79.3%) are covered by all three (DrugCentral, an FDA label and FAERS), 213 by two, 41 by one and 19 by none.
+
+**Figures to include (phase level).** A coverage matrix (UpSet plot) of SIDER drugs across DrugCentral, FDA labels and FAERS; the per-step figures listed below.
+
+## Steps
 
 ### Step 1: RxNorm name to ingredient lookup
 
@@ -52,7 +80,7 @@ Of the mapped drugs, 373 were resolved through stereo CIDs, 35 depend on salt st
 
 **Open questions.**
 - 53 ingredients are shared by more than one SIDER compound (mostly salt and ester variants such as betamethasone valerate and dipropionate). Phase 3 must decide how their side-effect sets are merged into one `Drug` node.
-- The 15 RxNorm split pairs must be merged (or linked) before SIDER, DrugCentral, FDA-label and FAERS edges are joined on RxCUI.
+- The RxNorm split pairs (15 after Step 2, 17 after Step 3) must be merged (or linked) before SIDER, DrugCentral, FDA-label and FAERS edges are joined on RxCUI.
 - The tie-break mapped SIDER "chloride" to *chloride ion*; like element names, this may be a counter-ion fragment and should be reviewed.
 - 96 drugs (7,502 side-effect pairs) remain unresolved; the largest are listed at the top of the review file.
 
@@ -77,48 +105,180 @@ Of the mapped drugs, 373 were resolved through stereo CIDs, 35 depend on salt st
 
 **Resolving DrugCentral's RxNorm identifiers.** DrugCentral attaches 3,575 distinct RxCUIs to its structures, but these are a mixture of term types (ingredients, salt-level precise ingredients, brand names and concepts outside the Prescribable subset). Each is resolved to ingredient level (TTY = IN): 2,045 through the Step 1 lookup and 1,530 through RxNav; 165 resolve to no ingredient, most of them obsolete brand names. DrugCentral also flags 131 of its 3,661 RxNorm identifier rows with `parent_match`, meaning the RxCUI denotes a related parent or active-moiety concept rather than the structure itself; for instance, the only RxCUI on the ramipril structure is that of its active metabolite ramiprilat, and temsirolimus carries sirolimus. Treating these as the structure's identity first produced false conflicts (ramipril "resolving" to ramiprilat) and false links (SIDER's *fluticasone* reaching *fluticasone furoate* only through the parent concept). Parent-match identifiers are therefore separated from direct ones.
 
-**Matching SIDER drugs to structures.** The drug universe is the 1,321 SIDER drugs mapped in Step 2 (1,259 distinct ingredients). Joins use identifiers only, never names, through three independent routes: (1) *RxNorm*, a structure whose direct RxCUIs resolve to the drug's ingredient; (2) *UNII*, a structure sharing a UNII code with the drug's PubChem records (flat and stereo CIDs); (3) *PubChem*, a structure sharing one of the drug's CIDs. A fourth, flagged route links a structure whose parent-match RxCUI resolves to the drug's ingredient (`match_via_parent`), which typically connects a parent drug to its esters and prodrugs. Every candidate structure is then checked against RxNorm:
+**Matching SIDER drugs to structures.** The drug universe is the 1,321 SIDER drugs mapped in Step 2 (1,259 distinct ingredients). Joins use identifiers only, never names, through four independent routes:
 
-- *same ingredient*: the structure's direct RxCUIs include the drug's ingredient; kept.
-- *no RxCUI*: the structure has no RxNorm identifier; kept (identity rests on UNII or CID).
-- *parent only*: the structure has only parent-match RxCUIs; kept only if a UNII also matches.
-- *other ingredient*: the structure's direct RxCUIs resolve to a different ingredient; dropped and logged.
+1. *RxNorm*: a structure whose direct RxCUIs resolve to the drug's ingredient.
+2. *UNII*: a structure sharing a UNII code with the drug's PubChem records (flat and stereo CIDs).
+3. *PubChem*: a structure sharing one of the drug's CIDs.
+4. *Structure UNII* (`struct_unii_rxnav`): the structure's own UNII codes, resolved through RxNav to an RxNorm ingredient, include the drug's ingredient. This route is independent of the RxCUIs that DrugCentral attaches. Of 5,136 distinct structure UNIIs, 2,446 resolve to an ingredient; of the 2,301 structures with an ingredient from both a direct RxCUI and their own UNII, 39 disagree entirely.
 
-Several structures per drug are kept when they resolve to the same ingredient (salt and ester forms); every output row carries its `struct_id`, and collapsing these forms is left to Phase 3. The structure check is necessary because the PubChem and UNII routes are permissive: PubChem synonym lists include the UNIIs of stereoisomers and related forms, so salbutamol's records also match levosalbutamol, and citalopram's match escitalopram. Of 48 candidate rows with a conflicting ingredient, 37 are such genuinely different substances (enantiomers, prodrugs of other drugs, related compounds) and remain dropped.
+A further, flagged route links a structure whose parent-match RxCUI resolves to the drug's ingredient (`match_via_parent`), typically connecting a parent drug to its esters and prodrugs. Every candidate structure is then checked against the two structure-side identities (direct RxCUI and own UNII):
 
-**Manual decisions.** The remaining conflicts were examined individually and are recorded in `data/manual/drugcentral_decisions.csv` (19 rows, tracked in version control), applied after the automatic rules; each row is keyed by SIDER compound and structure and must name the drug's current ingredient, so a decision cannot silently apply after an upstream mapping changes. In eleven cases DrugCentral attaches an RxCUI that is not the structure's own: a salt of another ingredient (the salicylic acid structure carries *choline salicylate*; edetic acid carries *edetate calcium disodium*), a broader concept (*vitamin D* on ergocalciferol), or one of two RxNorm ingredients for the same compound (*succimer* and *dimercaptosuccinic acid*; *4-aminohippuric acid* and *p-aminohippurate*). For every such structure with a UNII known to RxNav, the structure's own UNII resolves to exactly the SIDER drug's ingredient, which identifies the attached RxCUI as the error. Further rows accept marketed prodrug or ester forms when SIDER records the parent compound (dabigatran etexilate, ceftobiprole medocaril, halobetasol propionate) and keep two candidates dropped (mycophenolate mofetil, a distinct product; human synthetic secretin, where the SIDER record does not identify the product). In total 17 rows accept a structure (16 changing the outcome) and 2 confirm a drop.
+- *other ingredient*: either identity names a different ingredient; dropped, with the source of the conflict recorded (`conflict_source`).
+- *same ingredient*: the direct RxCUIs include the drug's ingredient; kept.
+- *same ingredient (UNII)*: no direct RxCUI agrees, but the structure's own UNII does; kept.
+- *parent only*: the structure has only parent-match RxCUIs; kept only if a UNII from the drug's PubChem records also matches.
+- *no RxCUI*: the structure has neither; kept (identity rests on the drug-side UNII or CID).
+
+Several structures per drug are kept when they resolve to the same ingredient (salt and ester forms); every output row carries its `struct_id`, and collapsing these forms is left to Phase 3. The check is needed because the PubChem and UNII routes are permissive: PubChem synonym lists include the UNIIs of stereoisomers and related forms, so salbutamol's records also match levosalbutamol, and citalopram's match escitalopram. The structure's own UNII also exposes errors in DrugCentral's RxNorm annotation in both directions. It confirms the structure when the attached RxCUI is wrong (below), and it rejects structures whose RxCUI is wrong but happens to name the drug: the salicylic acid structure tagged *choline*, calcium dobesilate tagged *dexamethasone*, icodextrin tagged *lactate*. It also stops metabolite drugs from inheriting their prodrug's structure: SIDER's *ramiprilat*, *quinaprilat*, *perindoprilat*, *trandolaprilat* and *fosinoprilat* had reached the corresponding prodrug structures through parent-match RxCUIs and are now dropped, since DrugCentral's facts on those structures describe the prodrugs, which are matched under their own SIDER compounds. Of 73 candidate rows with a conflicting ingredient, 55 remain dropped.
+
+**Manual decisions.** The remaining conflicts were examined individually and are recorded in `data/manual/drugcentral_decisions.csv` (26 rows, tracked in version control), applied after the automatic rules. Each row is keyed by SIDER compound and structure and must name the drug's current ingredient, so a decision cannot silently apply after an upstream mapping changes. The decisions fall into four groups:
+
+- *Wrong attached RxCUI (11 rows).* DrugCentral attaches an RxCUI that is not the structure's own: a salt of another ingredient (the salicylic acid structure carries *choline salicylate*; edetic acid carries *edetate calcium disodium*), a broader concept (*vitamin D* on ergocalciferol), or one of two RxNorm ingredients for the same compound (*succimer* and *dimercaptosuccinic acid*; *4-aminohippuric acid* and *p-aminohippurate*). For every such structure with a UNII known to RxNav, the structure's own UNII resolves to exactly the SIDER drug's ingredient, which identifies the attached RxCUI as the error.
+- *Prodrug, ester and inherited forms (8 rows).* These accept marketed prodrug or ester forms when SIDER records the parent compound (dabigatran etexilate, ceftobiprole medocaril, halobetasol propionate) and keep two candidates dropped (mycophenolate mofetil, a distinct product; human synthetic secretin, where the SIDER record does not identify the product).
+- *Imprecise UNII mapping (5 rows).* The structure's RxCUI names the drug, but RxNav maps its UNII to a related concept: tocofersolan to *alpha tocopherol*, phytomenadione to *vitamin K1*, estrone sulphate to *estrone*, lactic acid to *DL-lactic acid*.
+- *Duplicate RxNorm ingredients (2 rows).* The structure's UNII maps to a second RxNorm ingredient for the same compound: *meclofenamate* / *meclofenamic acid*, *risedronate* / *risedronic acid*. Both pairs were added to the RxNorm split list.
+
+The rule outcome is recorded next to every decision: 8 of the 26 rows now agree with what the automatic rules decide on their own (5 of them because of the structure-UNII route) and are marked `redundant_with_rules` but kept as a record. The other 18 change the outcome.
 
 **Coverage.**
 
 | Basis of the match (per drug) | Drugs |
 |---|---|
-| Structure with the same RxNorm ingredient | 1,149 |
-| Structure without RxNorm identifier (UNII/CID) | 70 |
-| Structure with parent-match RxCUI and UNII agreement | 31 |
-| Manual decision only | 16 |
-| **Matched** | **1,266 of 1,321 (95.8%)** |
-| Unmatched | 55 |
+| Structure with the same RxNorm ingredient (direct RxCUI) | 1,144 |
+| Structure confirmed by its own UNII only | 85 |
+| Structure without any RxNorm identity (drug-side UNII/CID) | 18 |
+| Structure with parent-match RxCUI and UNII agreement | 3 |
+| Manual decision only | 21 |
+| **Matched** | **1,271 of 1,321 (96.2%)** |
+| Unmatched | 50 |
 
-Of the matched drugs, 823 are supported by all three identifier routes, 185 by two, 255 by one and 3 by the parent route alone; 71 drugs keep more than one structure and 35 keep a structure through `match_via_parent`. The matched drugs cover 1,205 of the 1,259 ingredients (95.7%) and 132,402 of the 136,761 mapped SIDER side-effect pairs (96.8%). Most unmatched drugs are ions, elements and mixtures (calcium, zinc, omega-3 esters, dextran). Eight are ordinary drugs, and they show two systematic gaps rather than missing data. For five (paclitaxel, moxifloxacin, flecainide, saquinavir, didanosine), DrugCentral's only RxCUI is an obsolete brand name (e.g. *Taxol*, *Tambocor*) that resolves to no ingredient, while SIDER's PubChem records describe a salt or charged form whose CIDs and UNIIs differ from DrugCentral's. For three ACE inhibitors (perindopril, quinapril, fosinopril), the structure's only RxCUI is a parent match to the active metabolite, and again the SIDER records are salt forms. In all eight cases the DrugCentral structure's own UNII resolves through RxNav to the SIDER drug's ingredient. Perindopril is in any case covered by a second SIDER compound.
+Of the matched drugs, 737 are supported by all four identifier routes, 236 by three, 252 by two and 46 by one; 79 drugs keep more than one structure. The matched drugs cover 1,209 of the 1,259 ingredients (96.0%) and 133,828 of the 136,761 mapped SIDER side-effect pairs (97.9%). The structure-UNII route recovered ten drugs that no other route reached: paclitaxel, moxifloxacin, flecainide, saquinavir and didanosine, whose only DrugCentral RxCUI is an obsolete brand name (*Taxol*, *Moxeza*, *Tambocor*, *Invirase*, *Videx*) resolving to no ingredient; quinapril, fosinopril and a second perindopril compound, whose structures carry only a parent-match RxCUI to the active metabolite; and chromium and natamycin. The 50 unmatched drugs are mostly ions, elements, mixtures and biologics (calcium, lithium, gadolinium, dextran, hetastarch, omega-3 esters, hepatitis B vaccine).
 
 **Extracted tables.** Each fact table joins the kept (ingredient, structure) pairs and carries the provenance columns `source` (DrugCentral), `source_version` (56) and `source_date` (2026-09-02), together with DrugCentral's own per-row source fields.
 
 | Output | Rows | Ingredients | Notes |
 |---|---|---|---|
-| `drugcentral_drug_map` | 1,568 | — | All candidate (drug, structure) rows with routes, check result, parent concept and decision |
-| `drugcentral_targets` | 12,804 | 1,095 | 2,458 targets; 1,584 mechanism-of-action rows (1,401 human); flags `is_moa`, `is_human`, `is_cyp` (349), `is_enzyme` (5,498) |
-| `drugcentral_indications` | 29,883 | 1,150 | 19,812 contraindications, 8,015 indications, 2,054 off-label uses over 3,243 concepts |
-| `drugcentral_pharma_class` | 16,194 | 1,198 | FDA (EPC 1,088, MoA 870, PE 206, CS 306), MeSH PA 5,743, ChEBI roles 7,942 |
-| `drugcentral_drug_class` | 1,979 | 1,171 | Membership in 1,270 DDI drug classes |
-| `drugcentral_ddi` | 7,437 | — | Class pairs touching a matched drug; 5,645 with both classes matched |
+| `drugcentral_drug_map` | 1,583 | — | All candidate (drug, structure) rows: routes, structure-side identities, conflict source, parent concept, rule outcome and manual decision |
+| `drugcentral_targets` | 12,875 | 1,097 | 2,465 targets; 1,592 mechanism-of-action rows (1,404 human); flags `is_moa`, `is_human` (9,424), `is_cyp` (350), `is_enzyme` (5,512) |
+| `drugcentral_indications` | 30,191 | 1,154 | 20,034 contraindications, 8,107 indications, 2,048 off-label uses over 3,252 concepts |
+| `drugcentral_pharma_class` | 16,344 | 1,201 | FDA (EPC 1,096, MoA 874, PE 207, CS 310), MeSH PA 5,785, ChEBI roles 8,032 |
+| `drugcentral_drug_class` | 1,994 | 1,174 | Membership in 1,280 DDI drug classes |
+| `drugcentral_ddi` | 7,466 | — | Class pairs touching a matched drug; 5,853 with both classes matched |
 
-Target activities come from ChEMBL (7,730 rows), WOMBAT-PK (2,120), DrugMatrix (1,539), IUPHAR (719), PDSP (452), the literature (156), drug labels (38) and DrugBank (35); non-human targets are kept and flagged (9,375 of 12,804 rows are human). Indication rows carry an `evidence_tier`: approved indications and label contraindications are `approved` (27,827 rows) and off-label uses `off_label` (2,054). The interaction table is class-level: each row links two DrugCentral drug classes, most of which contain a single drug (e.g. clozapine–fluvoxamine, *Critical*), with a risk level (5,133 *Significant*, 2,254 *Critical*, 26 *Potentially significant*, 15 *Avoid combination*, 9 *Contraindicated*). Expanding class pairs to matched ingredients implies 15,728 distinct ingredient pairs. DrugCentral's `pharma_class.source` column, which names the class vocabulary, is stored as `class_source` to keep it distinct from the provenance column.
+Target activities come from ChEMBL, WOMBAT-PK, DrugMatrix, IUPHAR, PDSP, the literature, drug labels and DrugBank; non-human targets are kept and flagged. Indication rows carry an `evidence_tier`: approved indications and label contraindications are `approved` (28,141 rows) and off-label uses `off_label` (2,048). The interaction table is class-level: each row links two DrugCentral drug classes, most of which contain a single drug (e.g. clozapine–fluvoxamine, *Critical*), with a risk level (5,159 *Significant*, 2,257 *Critical*, 26 *Potentially significant*, 15 *Avoid combination*, 9 *Contraindicated*). Expanding class pairs to matched ingredients implies 16,188 distinct ingredient pairs. DrugCentral's `pharma_class.source` column, which names the class vocabulary, is stored as `class_source` to keep it distinct from the provenance column.
 
-**Figures to include.** A per-drug match funnel (1,321 drugs → candidate structures → structure check → manual decisions → 1,266 matched); an UpSet plot of the three identifier routes over matched drugs; a bar chart of interaction rows by risk level.
+**Figures to include.** A per-drug match funnel (1,321 drugs → candidate structures → structure check → manual decisions → 1,271 matched); an UpSet plot of the four identifier routes over matched drugs; a bar chart of interaction rows by risk level.
 
 **Open questions.**
-- A fifth route, resolving each DrugCentral structure's own UNII through RxNav, would recover the eight ordinary unmatched drugs above and could replace most wrong-RxCUI manual decisions; it should be evaluated before Phase 3.
-- 165 DrugCentral RxCUIs (mostly obsolete brand names) resolve to no ingredient; their structures are reachable only by UNII or CID.
-- Parent-only ester structures are kept unevenly (the three SIDER testosterone compounds each keep a different ester) because the UNII test depends on which UNIIs PubChem lists. Phase 3 must collapse salt, ester and parent structures before building `Drug` nodes.
-- Two further RxNorm ingredient pairs denote the same compound (*succimer* / *dimercaptosuccinic acid*; *4-aminohippuric acid* / *p-aminohippurate*) and should join the split list in `logs/rxcui_splits.csv`.
-- Interactions are recorded between drug classes; Phase 3 must decide whether to expand them to ingredient-level `INTERACTS_WITH` edges (15,728 pairs) or keep class nodes.
+- 165 DrugCentral RxCUIs (mostly obsolete brand names) resolve to no ingredient; their structures are reachable only through UNII or CID.
+- Ester structures reached through parent-match RxCUIs are kept unevenly, because the UNII test depends on which UNIIs PubChem lists. Phase 3 must collapse salt, ester and parent structures before building `Drug` nodes.
+- Two further RxNorm ingredient pairs denote the same compound (*succimer* / *dimercaptosuccinic acid*; *4-aminohippuric acid* / *p-aminohippurate*) and are candidates for the split list (`logs/rxcui_splits.csv`, now 17 pairs).
+- Interactions are recorded between drug classes; Phase 3 must decide whether to expand them to ingredient-level `INTERACTS_WITH` edges (16,188 pairs) or keep class nodes.
+
+### Step 4: FDA drug labels
+
+**Source.** Structured Product Labeling (SPL) documents are retrieved from the openFDA drug label endpoint (`/drug/label`), which serves the current version of each label set. Every API response is cached unchanged in `data/raw/fda_labels/` before use (4,636 responses, 193 MB), so the step is resumable and repeatable; requests use an API key, stay below 200 per minute and back off on HTTP 429, server errors and network failures.
+
+**Finding a label by identifier.** Labels are sought for the 1,259 ingredients of the SIDER drug universe. openFDA annotates each label with product-level RxCUIs (clinical drugs, TTY = SCD/SBD), not ingredient RxCUIs, so three identifier routes are tried in order:
+
+1. *RxCUI*: the ingredient's single-ingredient clinical drugs, obtained from RxNav, matched against `openfda.rxcui`.
+2. *UNII*: the ingredient's UNII codes, including those of its salt forms (RxNorm MTHSPL substance rows for the ingredient and its precise ingredients, plus RxNav's UNII code), matched against `openfda.unii`. Salt UNIIs matter: labels carry the UNII of the marketed salt (e.g. metformin hydrochloride), not of the base compound.
+3. *Name*: the ingredient name against `openfda.generic_name`, then `openfda.substance_name`, accepted only if a label name equals the ingredient name exactly after removing salt words.
+
+Among the labels a route returns, the one with the most recent `effective_time` is taken as the current label, with prescription labels preferred over OTC labels. A label is accepted only if it describes a single active ingredient (one UNII, else one substance name, else generic names not joined by "and"). Some labels carry no UNII or substance annotation at all, and an early version of this check rejected them, which wrongly excluded drugs such as cabazitaxel. Only when no single-ingredient label exists anywhere is the newest combination-product label found by the RxCUI or UNII route used; these 28 labels are flagged `is_combination` with their substances listed, since their sections describe the combination (e.g. sulfamethoxazole through sulfamethoxazole–trimethoprim, piperacillin through piperacillin–tazobactam). For every label we store the route, the matching identifiers, the openFDA `set_id`, SPL `id` and `version`, the effective date and the label's own RxCUI and UNII annotations.
+
+**Coverage.** 1,019 of the 1,259 ingredients (80.9%) have a label, covering 1,074 of the 1,321 SIDER drugs (81.3%) and 120,419 of the 136,761 mapped SIDER side-effect pairs (88.1%). Labels were found through the RxCUI route for 954 ingredients, the UNII route for 55 and the name route for 10. 977 labels are prescription labels and 42 OTC labels. Coverage is limited by what openFDA serves, not by the matching: among ingredients in the RxNorm Prescribable subset, 1,003 of 1,066 (94.1%) have a label, against 16 of the 193 outside it. Of the 240 ingredients without a label, 66 have no clinical drug in RxNorm at all (ions, contrast and imaging agents, products never marketed in the US), and 174 have RxNorm clinical drugs but no current label in openFDA, being discontinued or marketed only outside the US (e.g. cerivastatin, rofecoxib, domperidone, bezafibrate). Effective dates run from December 2019 to January 2027, with 864 labels (85%) dated 2026; one label carries a future effective date in the source and is kept as given.
+
+**Sections.** The six sections used downstream are stored as text, together with the pre-2006 `warnings` and `precautions` sections, which older (non-PLR) labels carry instead of *Warnings and Precautions*.
+
+| Section | Labels with section (n = 1,019) | PLR labels (n = 578) | Older-format labels (n = 441) |
+|---|---|---|---|
+| Boxed warning | 331 | 211 | 120 |
+| Contraindications | 963 | 578 | 385 |
+| Warnings and precautions | 578 | 578 | 0 |
+| Warnings (older format) | 399 | 3 | 396 |
+| Precautions (older format) | 382 | 2 | 380 |
+| Drug interactions | 735 | 517 | 218 |
+| Adverse reactions | 964 | 577 | 387 |
+| Mechanism of action | 558 | 516 | 42 |
+
+Warning text of either kind is present in 974 labels. *Mechanism of action* is a separate section mainly in the newer format; in older labels it sits inside *Clinical Pharmacology*, which is not extracted.
+
+**Outputs.** `fda_labels` (one row per ingredient: route, identifiers, set ID, version, effective date, product type, flags and section text, with provenance `source`, `source_date` = effective date, `source_ref` = set ID and `evidence_strength` = `regulatory_label`) and `fda_label_drugs` (one row per SIDER drug, with the label that covers it).
+
+**Figures to include.** Coverage by route and by RxNorm Prescribable status; a section-presence heat map split by label format.
+
+**Open questions.**
+- Drugs without a current label (240 ingredients) can only receive label-grade evidence from an archive such as DailyMed; this is outside the current source list.
+- Older-format labels hold mechanism text inside *Clinical Pharmacology*; Phase 2 may need to extract it there.
+- The 28 combination labels attribute combination-level warnings to a single ingredient; Phase 3 should either down-weight them or attach them to a combination node.
+
+### Step 5: FAERS report counts
+
+**Source and snapshot.** Spontaneous adverse-event reports come from the FDA Adverse Event Reporting System through the openFDA drug event endpoint (`/drug/event`). Only aggregate count queries are issued; no case-level records are downloaded. The snapshot is the openFDA release of 2026-10-28, holding 21,054,159 reports received between 24 December 1986 and 30 September 2026 (latest quarter 2026 Q3). Every response is cached in `data/raw/faers/` before use, and all 17,651 cached responses that carry metadata report the same release date, so the counts form one consistent snapshot even though they were collected over several sessions.
+
+**What is counted.** Disproportionality measures such as the proportional reporting ratio (PRR) and reporting odds ratio (ROR) need the four margins of a 2×2 table: reports with the drug and the reaction, reports with the drug, reports with the reaction, and all reports. These are collected here and the measures themselves are computed in Phase 3. For each ingredient, the step records the number of reports listing the drug and, with a count query over MedDRA preferred terms (`patient.reaction.reactionmeddrapt`), the number of those reports listing each term. For the database as a whole, it records the total report count and the number of reports for every preferred term that appears in any drug's counts: 1,000 terms come from one database-wide count query (openFDA's maximum per query) and the remaining 13,305 from one search each. 126 terms contain characters that openFDA's query parser rejects (e.g. *5^NUCLEOTIDASE INCREASED*); for these, the exact term's count is read from a count query over the reports whose terms contain its words as a phrase, which is exact because every report with the term is in that set. All 14,305 term totals were resolved.
+
+**Identifying the drug.** Reports are matched to an ingredient by identifiers first: its UNII codes, including salt forms, against `patient.drug.openfda.unii`, or its single-ingredient clinical drugs against `patient.drug.openfda.rxcui`. openFDA fills these harmonized fields only from products with a current label, so every ingredient without a current label (Step 4) receives no reports this way, including widely used drugs such as rofecoxib and domperidone. For ingredients with no report by identifier, FAERS's own standardized active-substance field (`activesubstancename`) is searched with the exact RxNorm ingredient name and its salt-form names. These name-based counts are flagged (`query_route = activesubstance_name`) so that later phases can weight or exclude them. Count queries cannot tie a drug's role (primary suspect, concomitant) to the matched entry, so counts include every report that lists the drug in any role.
+
+**Coverage.** 1,205 of the 1,259 ingredients (95.7%) have at least one report: 1,001 by identifier and 204 by the active-substance name (median 151 reports per name-matched ingredient). This covers 1,266 of the 1,321 SIDER drugs (95.8%). The 54 ingredients without reports are mostly ions, diagnostic and imaging agents, and metabolite records (e.g. *ramiprilat*), together with a few discontinued drugs (dothiepin, floxacillin, lisuride).
+
+| Reports per ingredient | Ingredients |
+|---|---|
+| 0 | 54 |
+| 1–9 | 41 |
+| 10–99 | 95 |
+| 100–999 | 238 |
+| 1,000–9,999 | 371 |
+| ≥ 10,000 | 460 |
+
+The 95 ingredients with fewer than 100 reports, and especially the 41 with fewer than 10, will yield few or no drug–reaction pairs that meet the usual minimum of three reports for a signal; that threshold is applied in Phase 3 rather than here. The drug–reaction table holds 971,069 rows over 14,305 distinct terms (888,462 by identifier, 82,607 by name), of which 765,730 have at least three reports. FAERS reports 90,788 of the 132,567 SIDER ingredient–term pairs (68.5%), and 3,973 of SIDER's 4,149 preferred terms occur in FAERS.
+
+**Truncation.** openFDA returns at most 1,000 terms per count query. For 830 ingredients the drug's term list reaches this limit, so its rarest terms are missing. The cut-off is low for most of them (median 7 reports at the 1,000th term; under 3 reports for 264 ingredients), but for the most-reported drugs it is higher (90th percentile 71, maximum 443), so some pairs that would pass the three-report minimum are absent.
+
+**Outputs.** `faers_drug_totals` (per ingredient: route, identifiers or names queried, reports, number of terms returned, truncation flag), `faers_drug_reactions` (ingredient, term, reports, route), `faers_reaction_totals` (term, reports, how the total was obtained) and `faers_meta` (overall total, release date, received-date range, latest quarter), each with provenance `source` and `source_date`.
+
+**Figures to include.** A histogram of reports per ingredient (log scale) coloured by route; the share of SIDER pairs found in FAERS.
+
+**Open questions.**
+- Truncated drugs (830) lack their rarest terms. Phase 3 can fetch the counts it needs for specific pairs (for instance every SIDER or label term of a drug) with one search per pair.
+- Name-matched counts (204 ingredients) depend on FAERS's active-substance coding rather than openFDA harmonization; Phase 3 should test whether they behave like identifier-matched counts before mixing them in one signal model.
+- Counts include concomitant mentions; restricting to suspect drugs would need case-level data, which this project does not download.
+
+### Step 6: DDIExtraction 2013 corpus
+
+**Role.** The DDIExtraction 2013 corpus is used only as an evaluation benchmark for the extraction components of Phase 2 (drug mention recognition and interaction classification); none of its content enters the knowledge graph.
+
+**Parsing.** The XML release is parsed into three tables that keep the corpus identifiers: sentences (document and sentence IDs, text), entities (entity ID, character offsets, type, surface text) and candidate pairs (pair ID, the two entity IDs, the interaction flag and type). Three splits are kept separate: the training set, the test set of the interaction-extraction task, and the test set of the drug-recognition (NER) task, each with documents from DrugBank and MedLine. Entity offsets are inclusive character spans, and 49 mentions are discontinuous (several spans, e.g. "(R)- or (S)-warfarin" annotating "(R)-warfarin"). Every span was checked against its sentence: all 18,491 entity texts match their offsets except that one discontinuous mention, whose annotated text joins the two spans without a space; it is kept and flagged. Interaction types keep the corpus labels, *mechanism*, *effect*, *advise* (the corpus spelling of *advice*) and *int*; one positive training pair has no type in the source and is kept with the type left empty.
+
+| Split | Documents (DrugBank / MedLine) | Sentences | Entities | Candidate pairs | Positive pairs |
+|---|---|---|---|---|---|
+| Train | 714 (572 / 142) | 6,976 | 14,765 | 27,792 | 4,021 |
+| Test, DDI task | 191 (158 / 33) | 1,299 | 3,040 | 5,716 | 979 |
+| Test, NER task | 112 (54 / 58) | 665 | 686 | 941 | 0 |
+
+| Interaction type | Train | Test (DDI task) |
+|---|---|---|
+| Effect | 1,687 | 360 |
+| Mechanism | 1,319 | 302 |
+| Advise | 826 | 221 |
+| Int | 188 | 96 |
+| (no type) | 1 | 0 |
+
+| Entity type | Train | Test (DDI task) | Test (NER task) |
+|---|---|---|---|
+| Drug | 9,425 | 1,864 | 351 |
+| Group | 3,399 | 667 | 155 |
+| Brand | 1,437 | 369 | 59 |
+| Drug_n (not approved for human use) | 504 | 140 | 121 |
+
+Positive pairs make up 14.5% of training pairs and 17.1% of DDI-task test pairs; the NER test set has candidate pairs but no positive interactions. The DrugBank part dominates the interaction data (3,789 of 4,021 positive training pairs).
+
+**Outputs.** `ddi2013_sentences`, `ddi2013_entities`, `ddi2013_pairs` (Parquet, `data/processed/`).
+
+**Open questions.** Phase 2 must decide whether entity types *group* and *drug_n* count as drug mentions for normalization scoring, since neither maps to a single RxNorm ingredient.
+
+## Design decisions across the phase
+
+- **Identifiers before names.** Every join between sources uses RxCUIs, UNII codes or PubChem CIDs first. Names are used only where identifiers cannot work (SIDER's truncated names as a last mapping route; FAERS's active-substance name for drugs without current labels), and every such match is flagged.
+- **Disagreement is surfaced, not resolved silently.** Where independent identifiers disagree (SIDER's PubChem routes, DrugCentral's RxCUI versus its structure UNII), the record is dropped or sent to review and the reason logged; 53 SIDER and 26 DrugCentral decisions are recorded with reasons in `data/manual/`, and each DrugCentral decision records whether the automatic rules now agree with it.
+- **Provenance on every fact row.** Source, version or release date and an original reference (STITCH ID, DrugCentral struct ID, openFDA set ID and version, FAERS release) are kept, so that the same fact from two sources can become two graph edges (Novelty 1).
+- **Reproducibility.** All remote data is snapshotted or cached on disk (DrugCentral tables, RxNav, PubChem and openFDA responses), so every number in this entry can be regenerated without network access.
+
+## Open questions for later phases
+
+- **Phase 2.** Mechanism text of older labels sits inside *Clinical Pharmacology*; DDI 2013 entity types *group* and *drug_n* need a normalization policy.
+- **Phase 3.** Merge the 17 RxNorm split pairs and collapse salt, ester and parent structures before building `Drug` nodes; decide between class-level and ingredient-level DrugCentral interactions (16,188 implied pairs); fetch FAERS counts for specific pairs of the 830 truncated drugs; compute PRR/ROR with a minimum-report threshold; decide how combination-label and name-matched FAERS evidence is weighted.
+- **Coverage limits.** 240 ingredients have no current FDA label and 54 have no FAERS report; most are discontinued, non-US, diagnostic or ionic substances.
+
