@@ -1,0 +1,6 @@
+# Annotation tool only (Phase 2 gold set). Install into a separate environment, not .venv:
+#   python -m venv .venv-ls
+#   .venv-ls\Scripts\python -m pip install -r requirements-annotation.txt
+# sentry-sdk is held below 3: label-studio 1.23.2 crashes at start-up with sentry-sdk 3.x.
+label-studio==1.23.2
+sentry-sdk==2.78.0

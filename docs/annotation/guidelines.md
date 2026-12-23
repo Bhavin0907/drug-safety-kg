@@ -196,7 +196,7 @@ If a relation holds only for a group named in the sentence ("increased risk of b
 
 ## 7. Normalisation (second pass)
 
-After mentions and relations are complete, assign each mention an identifier using the lookup sheet provided:
+After mentions and relations are complete, assign each mention an identifier. Drugs, classes, targets and conditions are in the lookup sheet (`data/processed/annotation/lookup_sheet.csv`); reaction terms are found with the search command (`python -m src.extract.annotation_lookup search REACTION "<words>"`), because the project does not write out a list of MedDRA terms. Write identifiers in these forms: `rxcui:11289`, `dc_class:FDA:<code>` or `dc_ddiclass:<id>`, `dc_target:<id>`, `dc_concept:<id>`, `pt:<term>`, or `NONE`.
 
 - DRUG: the RxNorm ingredient (RxCUI).
 - DRUG_CLASS and TARGET: the DrugCentral class or target.
@@ -224,7 +224,9 @@ The sentences come from the six label sections used in Phase 2: boxed warning, c
 
 **How supplement sentences are found.** A sentence qualifies if it contains any of: *no, not, without, neither, nor, absence, unchanged, did not, similar to placebo*. This word list was fixed before the pipeline's negation rules were written and is saved with the sample, so that the pipeline is not scored on sentences selected by its own rules. The list is deliberately broad: many qualifying sentences are not negated at all ("is not recommended" is affirmed advice, §6.1).
 
-**Size check.** Negation recall needs about 50 negated relations to be estimated within roughly ±0.10. After annotation, the negated relations in both groups are counted; if there are fewer than 50, a further 20 supplement sentences are drawn the same way and annotated.
+**Boilerplate is left out of the supplement (rule pinned 2026-12-23).** Many labels repeat stock sentences such as "Because these reactions are reported voluntarily from a population of uncertain size, it is not always possible…", which contain negation words but no relation. A sentence counts as boilerplate when its first 12 words (lower-cased, keeping only the letters a–z and spaces) are shared by sentences in 10 or more different labels, counted over all eligible sentences in the six sections. Boilerplate is removed from the supplement pool only (980 of the 4,727 qualifying sentences, almost all in adverse reactions), and the removed sentences are saved with the sample (`data/gold/negation_boilerplate_excluded.csv`). The stratified group keeps boilerplate, so it appears there in its natural proportion. The rule matches openings exactly, so reworded variants can still be drawn.
+
+**Size check.** Negation recall needs about 50 negated relations to be estimated within roughly ±0.10. After annotation, the negated relations are counted first in the stratified group on its own (23 of its 150 sentences contain a word from the list), then in both groups together. Only if the combined count is below 50 are a further 20 supplement sentences (10 + 10) annotated; they are the next sentences in the saved random order of the pool. Both counts are reported in the build log.
 
 **You will not be told which group a sentence belongs to.** Sentences from both groups are shuffled together, and every sentence is annotated in exactly the same way. Knowing that a sentence was chosen for its negative wording could push an annotator towards marking it negated.
 
@@ -240,17 +242,17 @@ The sentences come from the six label sections used in Phase 2: boxed warning, c
 
 ## 11. Annotating in Label Studio
 
-Annotation is done in Label Studio, which runs locally in a web browser. Installation and first use are covered in the separate how-to; this section says where each part of these guidelines appears on screen. *The layout below is planned and will be confirmed when the project is built.*
+Annotation is done in Label Studio, which runs locally in a web browser. Installation and first use are covered in the separate how-to (`label_studio_howto.md`); the interface is defined in `label_studio_config.xml`. This section says where each part of these guidelines appears on screen. *Checked on Label Studio 1.23.2: the server accepts the configuration, imports the tasks with the [LABEL DRUG] box pre-marked, and exports mentions, per-mention attributes, typed relations and the per-sentence fields. The on-screen positions below still need confirming on first use in a browser.*
 
 | Guideline | On screen |
 |---|---|
 | Label drug, section, subsection (§2) | Header above the text |
 | Context sentences (§2) | Grey text before and after the target sentence; not selectable |
-| [LABEL DRUG] (§5) | A pre-marked box at the start of the target text. Link relations to it; do not delete or move it |
+| [LABEL DRUG] (§5) | The text "[LABEL DRUG]" at the start of the target sentence, pre-marked with the grey LABEL_DRUG label. Link relations to it; do not delete or move it, and do not use the LABEL_DRUG label yourself |
 | Mentions (§4) | Choose a mention type from the buttons above the text, then drag over the words |
 | Relations (§5) | Select the first mention, click the relation icon, then click the second mention; choose the relation type from the list on the arrow |
-| Attributes (§6) | Fields that appear when a mention is selected: polarity, certainty, significance, ddi_type, population, uncertain, attribute_conflict, note |
-| Normalisation (§7) | The *norm_id* field on the selected mention; look up identifiers in the lookup sheet |
+| Attributes (§6) | Fields that appear when a mention is selected: polarity, certainty, ddi_type, significance, the flags uncertain and attribute_conflict, population, norm_id, note |
+| Normalisation (§7) | The *norm_id* field on the selected mention; look up identifiers with the lookup sheet and search command (§7) |
 | qa_seed (§8) | Fields under the text, once per sentence: qa_seed, hop type, draft question |
 
 **Attributes sit on mentions, not on arrows.** Label Studio lets a relation arrow carry only its type, so polarity, certainty, significance, ddi_type and population are entered on the relation's **object**: the mention the arrow points to, which is almost always the one that is not [LABEL DRUG]. In "No interaction was observed with warfarin", set *negated* on *warfarin*. If one mention is the object of two relations that need different attribute values, which should be rare, tick **attribute_conflict** on that mention, enter the values for the relation from [LABEL DRUG] (or, if neither relation involves it, the first relation in reading order), and write the other relation's values in the note, e.g. "rel 2 (ketoconazole → warfarin): negated, definite". Do not merge the two into one value. Every mention with attribute_conflict ticked is listed for adjudication, where the second relation's values are entered by hand, and the scoring treats the two relations separately.

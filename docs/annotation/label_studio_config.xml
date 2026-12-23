@@ -1,0 +1,101 @@
+<!--
+  Label Studio labelling interface for the Phase 2 gold set.
+  Rules: docs/annotation/guidelines.md. Tasks: data/processed/annotation/ls_tasks_*.json,
+  written by src/extract/gold_sample.py. Only the target sentence (name="text") can be annotated.
+  The annotated text starts with "[LABEL DRUG] ", pre-marked as a LABEL_DRUG region.
+-->
+<View>
+  <Style>
+    .context { color: #777; font-size: 90%; }
+    .target  { border-left: 4px solid #4a7; padding-left: 8px; margin: 6px 0; font-size: 110%; }
+    .attrs   { background: #f6f6f6; padding: 6px 10px; border-radius: 4px; }
+  </Style>
+
+  <Header value="$item_id · $header" size="5"/>
+
+  <View className="context">
+    <Text name="before" value="$before" selectionEnabled="false"/>
+  </View>
+
+  <Labels name="mention" toName="text" showInline="true">
+    <Label value="DRUG" background="#2b6cb0" hotkey="1"/>
+    <Label value="DRUG_CLASS" background="#6b46c1" hotkey="2"/>
+    <Label value="TARGET" background="#2f855a" hotkey="3"/>
+    <Label value="REACTION" background="#c53030" hotkey="4"/>
+    <Label value="CONDITION" background="#dd6b20" hotkey="5"/>
+    <Label value="LABEL_DRUG" background="#718096"/>
+  </Labels>
+
+  <View className="target">
+    <Text name="text" value="$text"/>
+  </View>
+
+  <View className="context">
+    <Text name="after" value="$after" selectionEnabled="false"/>
+  </View>
+
+  <Relations>
+    <Relation value="CAUSES"/>
+    <Relation value="CONTRAINDICATED_IN"/>
+    <Relation value="INTERACTS_WITH"/>
+    <Relation value="METABOLIZED_BY"/>
+    <Relation value="INHIBITS"/>
+    <Relation value="INDUCES"/>
+    <Relation value="TREATS"/>
+    <Relation value="OUTCOME_OF"/>
+  </Relations>
+
+  <!-- Attributes of the selected mention (guidelines 6 and 11): set them on the relation's object. -->
+  <View visibleWhen="region-selected" className="attrs">
+    <Header value="Selected mention: attributes (on the relation's object)" size="6"/>
+    <Choices name="polarity" toName="text" perRegion="true" choice="single-radio" showInline="true">
+      <Choice value="affirmed"/>
+      <Choice value="negated"/>
+    </Choices>
+    <Choices name="certainty" toName="text" perRegion="true" choice="single-radio" showInline="true">
+      <Choice value="definite"/>
+      <Choice value="possible"/>
+      <Choice value="unknown"/>
+    </Choices>
+    <Header value="Interactions only" size="6"/>
+    <Choices name="ddi_type" toName="text" perRegion="true" choice="single-radio" showInline="true">
+      <Choice value="advise"/>
+      <Choice value="effect"/>
+      <Choice value="mechanism"/>
+      <Choice value="int"/>
+    </Choices>
+    <Choices name="significance" toName="text" perRegion="true" choice="single-radio" showInline="true">
+      <Choice value="significant"/>
+      <Choice value="not_significant"/>
+      <Choice value="unspecified"/>
+    </Choices>
+    <Choices name="flags" toName="text" perRegion="true" choice="multiple" showInline="true">
+      <Choice value="uncertain"/>
+      <Choice value="attribute_conflict"/>
+    </Choices>
+    <Header value="population (condition text, 6.4) · norm_id (second pass, 7) · note" size="6"/>
+    <TextArea name="population" toName="text" perRegion="true" rows="1" maxSubmissions="1"
+              placeholder="population: the CONDITION the relation is limited to"/>
+    <TextArea name="norm_id" toName="text" perRegion="true" rows="1" maxSubmissions="1"
+              placeholder="norm_id, e.g. rxcui:11289, pt:Hepatotoxicity, NONE"/>
+    <TextArea name="note" toName="text" perRegion="true" rows="2" maxSubmissions="1"
+              placeholder="note (required when uncertain or attribute_conflict is ticked)"/>
+  </View>
+
+  <!-- Once per sentence (guidelines 8) -->
+  <Header value="Phase 6 question seed" size="6"/>
+  <Choices name="qa_seed" toName="text" choice="single-radio" showInline="true" required="true">
+    <Choice value="yes"/>
+    <Choice value="no"/>
+  </Choices>
+  <View visibleWhen="choice-selected" whenTagName="qa_seed" whenChoiceValue="yes">
+    <Choices name="hop" toName="text" choice="single-radio" showInline="true">
+      <Choice value="single-hop"/>
+      <Choice value="multi-hop"/>
+    </Choices>
+    <TextArea name="draft_question" toName="text" rows="1" maxSubmissions="1"
+              placeholder="Optional: the question this sentence answers"/>
+  </View>
+  <TextArea name="item_note" toName="text" rows="1" maxSubmissions="1"
+            placeholder="Note on the whole sentence (e.g. why it was skipped)"/>
+</View>

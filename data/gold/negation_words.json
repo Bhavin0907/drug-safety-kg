@@ -1,0 +1,37 @@
+{
+  "frozen": "2026-12-23",
+  "match": "case-insensitive, whole words",
+  "words": [
+    "no",
+    "not",
+    "without",
+    "neither",
+    "nor",
+    "absence",
+    "unchanged",
+    "did not",
+    "similar to placebo"
+  ],
+  "boilerplate_rule": {
+    "opening_words": 12,
+    "min_distinct_labels": 10,
+    "normalisation": "lower-case; keep a-z and spaces only",
+    "counted_over": "eligible sentences, all six section groups",
+    "applies_to": "negation_supplement pool only"
+  },
+  "seeds": {
+    "stratified": 42,
+    "supplement": [
+      42,
+      1
+    ],
+    "shared": [
+      42,
+      2
+    ],
+    "order": [
+      42,
+      3
+    ]
+  }
+}
