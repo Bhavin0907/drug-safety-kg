@@ -65,4 +65,5 @@ Evidence ranking, strongest first: FDA label > DrugCentral / SIDER (curated) > F
 - Propose a plan and wait for approval before large changes. Make small, reviewable steps.
 - Make every pipeline step a re-runnable script with logging. Use fixed random seeds.
 - Never invent numbers. Report dataset sizes, counts and metrics only from code that actually ran.
+- Push to `origin main` after every commit, not only at the end of a phase. Before pushing, check that the commits contain no secrets from `.env`.
 - At the end of each phase, draft `docs/build_log/phase-N.md` with: what was built, design decisions and why, dataset or graph statistics, figures to include, results tables, and open questions. Write it in polished prose suitable for lifting into a paper's Methodology, Dataset and Experiments sections.
