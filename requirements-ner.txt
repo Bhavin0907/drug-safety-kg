@@ -1,0 +1,67 @@
+# NER environment for Phase 2 step 2.3 (scispaCy recall check). Kept out of the pipeline .venv:
+# scispacy 0.6.2 requires numpy<2, while the pipeline's pandas 3.1.2 requires numpy>=2.0.2.
+#   python -m venv .venv-ner
+#   .venv-ner\Scripts\python -m pip install -r requirements-ner.txt
+# Run only src/extract/ner_spans.py in it. Full lock (pip freeze), model pinned by URL and sha256.
+# click is listed explicitly: spaCy 3.7.5 imports it, but typer 0.29 no longer installs it.
+# pyarrow 25.0.1 is the newest that runs on numpy 1.26: pyarrow 26 needs numpy 2 at import time (pip check does not catch it).
+annotated-doc==0.0.7
+annotated-types==0.8.0
+blis==0.7.11
+catalogue==2.0.10
+certifi==2026.11.20
+charset-normalizer==3.5.3
+click==8.5.1
+cloudpathlib==0.26.0
+cloudpickle==3.1.3
+colorama==0.4.6
+confection==0.1.5
+conllu==6.2.0
+cymem==2.0.16
+en_ner_bc5cdr_md @ https://s3-us-west-2.amazonaws.com/ai2-s2-scispacy/releases/v0.5.4/en_ner_bc5cdr_md-0.5.4.tar.gz#sha256=ffc73130a710edf851206199720cb2c744a043e032f5da6ba4bb36863deca778
+idna==3.22
+Jinja2==3.1.6
+joblib==1.6.0
+langcodes==3.5.2
+markdown-it-py==4.4.0
+MarkupSafe==3.0.4
+mdurl==0.1.2
+murmurhash==1.0.16
+narwhals==2.31.0
+nmslib-metabrainz==2.1.3
+numpy==1.26.4
+packaging==26.4
+pandas==2.2.3
+preshed==3.0.16
+psutil==7.2.2
+pyarrow==25.0.1
+pybind11==3.1.0
+pydantic==2.14.4
+pydantic_core==2.50.5
+Pygments==2.21.1
+pysbd==0.3.4
+python-dateutil==4.0.0
+pytz==2026.6
+requests==2.34.2
+rich==15.0.0
+scikit-learn==1.9.1
+scipy==1.17.1
+scispacy==0.6.2
+shellingham==1.5.4
+smart_open==7.7.1
+spacy==3.7.5
+spacy-legacy==3.0.12
+spacy-loggers==1.0.5
+srsly==2.5.6
+thinc==8.2.5
+threadpoolctl==3.8.0
+tqdm==4.70.2
+typer==0.29.5
+typer-slim==0.24.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+tzdata==2026.6
+urllib3==2.8.1
+wasabi==1.1.3
+weasel==0.4.3
+wrapt==2.5.2

@@ -6,3 +6,4 @@ logs/
 __pycache__/
 .venv-ls/
 data/label_studio/
+.venv-ner/
