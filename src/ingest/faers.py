@@ -18,7 +18,13 @@ name and its salt-form (PIN) names, exact and upper-cased (query_route = "active
 name match approved for this purpose). openFDA count queries cannot tie
 a drug's role (suspect/concomitant) to the same array element as the search, so counts include every
 report that lists the drug in any role. openFDA returns at most 1,000 terms per count query; drugs at that
-limit are flagged (their rarest PTs are missing).
+limit are flagged (their rarest PTs are missing). For those, two additions:
+  - cover_fraction_lower: exact share of the drug's reports covered by its K most frequent PTs (K as many
+    as fit in one query URL), a lower bound on what the top-1,000 list covers;
+  - SIDER pairs missing from a truncated list whose 1,000th term has >= 3 reports are counted exactly, one
+    search per pair (query_route = "pair_exact"; top-1,000 rows have query_route = "top1000").
+Per-PT totals and the overall total are exact (single searches) and unaffected by the cap. FAERS-only
+signals for terms outside SIDER's set are not retrieved beyond the top-1,000 lists.
 
 Responses are cached in data/raw/faers/ (resumable). Outputs (data/processed/): faers_drug_reactions,
 faers_drug_totals, faers_reaction_totals, faers_meta.
@@ -37,6 +43,8 @@ CACHE = RAW / "faers"
 EP = "drug/event"
 PT = "patient.reaction.reactionmeddrapt.exact"
 COUNT_LIMIT = 1000
+PAIR_MIN = 3        # truncated lists whose 1,000th term has >= 3 reports get exact SIDER-pair counts
+URL_BUDGET = 6500   # characters of search string per query (openFDA refuses ~8 KB URLs with HTTP 414)
 
 
 def ingredient_uniis(ings: pd.DataFrame) -> pd.Series:
@@ -64,6 +72,79 @@ def pt_total(term: str) -> tuple[int | None, str]:
                            "limit": COUNT_LIMIT}, CACHE).get("results") or []
     hit = [int(c["count"]) for c in res if c["term"] == term]
     return (hit[0], "phrase_count") if hit else (None, "unresolved")
+
+
+def pair_count(search: str, term: str) -> tuple[int | None, str]:
+    """Exact reports listing the drug (search) and one PT; same phrase fallback as pt_total."""
+    try:
+        return openfda.total(openfda.get(EP, {"search": f'({search}) AND {PT}:"{term}"', "limit": 1}, CACHE)), "search"
+    except openfda.OpenFDAError as e:
+        if e.status != 400:
+            raise
+    words = " ".join(re.findall(r"[A-Za-z0-9]+", term))
+    res = openfda.get(EP, {"search": f'({search}) AND patient.reaction.reactionmeddrapt:"{words}"', "count": PT,
+                           "limit": COUNT_LIMIT}, CACHE).get("results") or []
+    hit = [int(c["count"]) for c in res if c["term"] == term]
+    return (hit[0] if hit else 0), "phrase_count"
+
+
+def top_coverage(T: pd.DataFrame, R: pd.DataFrame) -> pd.DataFrame:
+    """Per drug, exact reports covered by its K most frequent PTs (K = as many as fit in one query URL),
+    a lower bound on what its top-1,000 list covers. A query with all 1,000 terms is refused (HTTP 414).
+    Drugs whose list is not truncated have a complete list (fraction 1 by definition)."""
+    T = T.assign(cover_k=T.n_pt_terms, cover_reports=T.n_reports, cover_fraction_lower=1.0,
+                 cover_method="complete_list")
+    T.loc[T.n_reports == 0, ["cover_fraction_lower", "cover_method"]] = [None, None]
+    trunc = T.index[T.pt_truncated]
+    for j, i in enumerate(trunc, 1):
+        search = T.at[i, "search"]
+        terms = R[R.ingredient_rxcui == T.at[i, "ingredient_rxcui"]].sort_values("n_reports", ascending=False).pt_name
+        picked, size = [], len(search)
+        for t in terms:
+            if "^" in t:
+                continue
+            if size + len(t) + 6 > URL_BUDGET:
+                break
+            picked.append(t)
+            size += len(t) + 6
+        q = f"({search}) AND {PT}:(" + " OR ".join(f'"{t}"' for t in picked) + ")"
+        n = openfda.total(openfda.get(EP, {"search": q, "limit": 1}, CACHE))
+        T.loc[i, ["cover_k", "cover_reports", "cover_fraction_lower", "cover_method"]] = [
+            len(picked), n, n / T.at[i, "n_reports"], "top_k_lower_bound"]
+        if j % 100 == 0 or j == len(trunc):
+            log.info("top-term coverage: %d / %d truncated drugs; openFDA %s", j, len(trunc), openfda.stats)
+    t = T.loc[trunc]
+    log.info("truncated drugs: K terms per coverage query median %d (min %d); covered fraction (lower bound) "
+             "median %.3f, min %.3f", int(t.cover_k.median()), int(t.cover_k.min()),
+             t.cover_fraction_lower.median(), t.cover_fraction_lower.min())
+    return T
+
+
+def sider_pairs(d: pd.DataFrame, T: pd.DataFrame, R: pd.DataFrame) -> pd.DataFrame:
+    """Exact counts for SIDER drug-PT pairs missing from truncated drug lists whose cut-off (count of the
+    1,000th term) is at least PAIR_MIN, i.e. lists that may omit pairs with >= PAIR_MIN reports."""
+    cut = R[R.ingredient_rxcui.isin(T[T.pt_truncated].ingredient_rxcui)].groupby("ingredient_rxcui").n_reports.min()
+    sel = set(cut[cut >= PAIR_MIN].index)
+    se = pd.read_parquet(PROCESSED / "sider_side_effects.parquet")
+    se = se[se.stitch_id.isin(d.stitch_id) & se.ingredient_rxcui.isin(sel)]
+    pairs = se.assign(pt=se.pt_name.str.upper())[["ingredient_rxcui", "pt"]].drop_duplicates()
+    have = set(zip(R.ingredient_rxcui, R.pt_name))
+    pairs = pairs[[(a, b) not in have for a, b in zip(pairs.ingredient_rxcui, pairs.pt)]].sort_values(
+        ["ingredient_rxcui", "pt"])
+    log.info("truncated drugs with cut-off >= %d reports: %d; their SIDER pairs missing from the top-%d lists: %d",
+             PAIR_MIN, len(sel), COUNT_LIMIT, len(pairs))
+    Ti = T.set_index("ingredient_rxcui")
+    rows = []
+    for j, (ing, pt) in enumerate(pairs.itertuples(index=False), 1):
+        n, how = pair_count(Ti.at[ing, "search"], pt)
+        rows.append(dict(ingredient_rxcui=ing, pt_name=pt, n_reports=n, drug_route=Ti.at[ing, "query_route"],
+                         query_route="pair_exact", pair_method=how))
+        if j % 100 == 0 or j == len(pairs):
+            log.info("SIDER pairs: %d / %d fetched; openFDA %s", j, len(pairs), openfda.stats)
+    P = pd.DataFrame(rows)
+    log.info("pair_exact rows: %d; with >=1 report: %d; with >=3: %d; method: %s", len(P), int((P.n_reports > 0).sum()),
+             int((P.n_reports >= 3).sum()), P.pair_method.value_counts().to_dict())
+    return P
 
 
 def main() -> None:
@@ -108,6 +189,7 @@ def main() -> None:
             row.update(n_pt_terms=len(cnt), pt_truncated=len(cnt) >= COUNT_LIMIT)
             reac += [dict(ingredient_rxcui=r.ingredient_rxcui, pt_name=c["term"], n_reports=int(c["count"]),
                           query_route=row["query_route"]) for c in cnt]
+        row["search"] = search if row["n_reports"] else None  # the drug query behind the counts
         totals.append(row)
         if i % 100 == 0 or i == len(ings):
             log.info("drugs: %d / %d queried; %d with reports (%d by name fallback); openFDA %s", i, len(ings),
@@ -115,6 +197,9 @@ def main() -> None:
                      sum(t["query_route"] == "activesubstance_name" for t in totals), openfda.stats)
 
     T, R = pd.DataFrame(totals), pd.DataFrame(reac)
+    R = R.rename(columns={"query_route": "drug_route"}).assign(query_route="top1000")
+    T = top_coverage(T, R)
+    R = pd.concat([R, sider_pairs(d, T, R)], ignore_index=True)
     # ---- per-PT totals over all reports ----
     top = openfda.get(EP, {"count": PT, "limit": COUNT_LIMIT}, CACHE)["results"]
     pt_tot = {c["term"]: int(c["count"]) for c in top}
@@ -147,7 +232,8 @@ def main() -> None:
         m = (T.n_reports >= lo) & ((T.n_reports <= hi) if hi is not None else True)
         log.info("  reports %s: %d ingredients", f"{lo}-{hi}" if hi is not None else f">={lo}", int(m.sum()))
     log.info("drugs at the %d-term count limit (truncated): %d", COUNT_LIMIT, int(T.pt_truncated.sum()))
-    log.info("drug-PT rows: %d; with >=3 reports: %d", len(R), int((R.n_reports >= 3).sum()))
+    log.info("drug-PT rows: %d (by query route %s); with >=3 reports: %d", len(R),
+             R.query_route.value_counts().to_dict(), int((R.n_reports >= 3).sum()))
     cov = d.merge(T[["ingredient_rxcui", "n_reports"]], on="ingredient_rxcui")
     log.info("SIDER drugs with >=1 FAERS report: %d / %d (%.1f%%)", int((cov.n_reports > 0).sum()), len(cov),
              100 * (cov.n_reports > 0).mean())
