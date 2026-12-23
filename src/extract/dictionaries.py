@@ -21,7 +21,12 @@ One row per (entity_type, key, norm_ids). A key with several rows in one diction
 
 Sources (Phase 1 tables, no new downloads or API calls):
   DRUG        rxnorm_name_lookup (ingredient, salt, brand and synonym names -> ingredient RxCUIs);
-              each FDA label's brand_name and generic_name -> that label's ingredient RxCUIs.
+              each FDA label's brand_name and generic_name -> that label's ingredient RxCUIs;
+              and RxNorm concepts outside the Prescribable subset (IN, PIN, BN, MIN from RxNav
+              allconcepts, mapped to ingredients with RxNav related?tty=IN; cached in
+              data/raw/rxnav_cache/), so withdrawn and non-US drugs that labels still name
+              (indinavir, Coumadin) are found. outside_prescribable = True marks entries whose
+              every source is outside the subset, so Phase 3 can include or exclude them.
   DRUG_CLASS  DrugCentral pharmacologic classes: FDA EPC, MoA, CS and EXT, and MeSH PA; plus the
               DrugCentral DDI classes that are groups (is_group = 1, e.g. "Strong CYP3A4
               Inhibitors"). Left out: ChEBI roles (generic words such as "inhibitor",
@@ -53,7 +58,8 @@ import unicodedata
 
 import pandas as pd
 
-from src.ingest.common import PROCESSED, get_logger, start_logging
+from src.ingest import rxnav
+from src.ingest.common import PROCESSED, RAW, get_logger, start_logging
 
 log = get_logger("dictionaries")
 
@@ -149,7 +155,36 @@ def drug_dict() -> pd.DataFrame:
     b = _rows("DRUG", first.brand_name, first.ids, first.name, "fda_label:brand",
               match_case="capitalised")
     c = _rows("DRUG", first.generic_name, first.ids, first.name, "fda_label:generic")
-    return collapse(pd.concat([a, b, c], ignore_index=True))
+    d = collapse(pd.concat([a, b, c, rxnav_drugs()], ignore_index=True))
+    d["outside_prescribable"] = d.sources.map(lambda v: all(x.startswith("rxnav:") for x in v))
+    return d
+
+
+def rxnav_drugs() -> pd.DataFrame:
+    """RxNorm IN, PIN, BN and MIN concepts that are not in the Prescribable files, from RxNav."""
+    con = pd.read_csv(RAW / "rxnorm" / "rrf" / "RXNCONSO.RRF", sep="|", header=None, dtype=str,
+                      usecols=[0, 11])
+    pres = set(con[con[11] == "RXNORM"][0])
+    allc = pd.DataFrame(rxnav._get("allconcepts.json", {"tty": "IN PIN BN MIN"})["minConceptGroup"]
+                        ["minConcept"])
+    out = allc[~allc.rxcui.isin(pres)].sort_values(["tty", "rxcui"])
+    log.info("RxNav concepts IN/PIN/BN/MIN: %d; outside the Prescribable files: %d (%s)", len(allc), len(out),
+             out.tty.value_counts().to_dict())
+    rows, todo, unmapped = [], out[out.tty != "IN"], 0
+    for r in out[out.tty == "IN"].itertuples():
+        rows.append((r.name, ["rxcui:" + r.rxcui], r.name, "rxnav:IN", "any"))
+    for i, r in enumerate(todo.itertuples(), 1):
+        ings = rxnav.related(r.rxcui, "IN")
+        if ings:
+            rows.append((r.name, ["rxcui:" + x for x, _ in ings], ings[0][1], "rxnav:" + r.tty,
+                         "capitalised" if r.tty == "BN" else "any"))
+        else:
+            unmapped += 1
+        if i % 100 == 0 or i == len(todo):
+            log.info("RxNav PIN/BN/MIN -> IN: %d / %d mapped; RxNav %s", i, len(todo), rxnav.stats)
+    log.info("non-prescribable names kept: %d; PIN/BN/MIN with no ingredient: %d", len(rows), unmapped)
+    df = pd.DataFrame(rows, columns=["surface", "norm_ids", "norm_name", "source", "match_case"])
+    return _rows("DRUG", df.surface, df.norm_ids, df.norm_name, df.source, match_case=df.match_case)
 
 
 def _number_variants(name: str) -> list[tuple[str, str]]:
@@ -278,8 +313,20 @@ def apply_precedence(dicts: dict[str, pd.DataFrame], log_it: bool = False) -> di
     include single substances ("Heparin", "Iron"), a singular variant can turn a class into a drug
     name ("Amphetamines" -> "amphetamine"), and some DrugCentral contraindication concepts are
     drugs ("Fluvoxamine"); in label text these strings name the drug. TARGET keys are not
-    changed (e.g. "thrombin" stays both a drug and a target; context decides in step 2.4)."""
+    changed (e.g. "thrombin" stays both a drug and a target; context decides in step 2.4).
+
+    RxNorm names outside the Prescribable subset only fill gaps: such an entry is dropped first
+    when its key is held by any other dictionary, so "estrogens" stays a class and "hepatitis b
+    virus" a reaction, as they were before these names were added."""
     out = dict(dicts)
+    if "drugs" in out and "outside_prescribable" in out["drugs"]:
+        d = out["drugs"]
+        others = set().union(*(set(v.key) for k, v in out.items() if k != "drugs"))
+        hit = d.outside_prescribable & d.key.isin(others)
+        if log_it:
+            log.info("precedence: %d drug entries outside the Prescribable subset (%d keys) yield to another "
+                     "dictionary, e.g. %s", hit.sum(), d[hit].key.nunique(), sorted(set(d[hit].key))[:8])
+        out["drugs"] = d[~hit].reset_index(drop=True)
     higher: set[str] = set()  # keys of DRUG, then DRUG_CLASS
     for name in ["drugs", "classes", "conditions", "condition_pts", "reactions"]:
         if name not in out:
@@ -350,7 +397,11 @@ def main() -> None:
     cp = set(mem["condition_pts"].norm_ids.str[0])
     log.info("SIDER indication terms %d, of which also reaction terms %d", len(cp), len(cp & (f | s)))
     dr = dicts["drugs"]
-    rxk = set(dr[dr.sources.map(lambda v: any(x.startswith("rxnorm") for x in v))].key)
+    op = dr[dr.outside_prescribable]
+    log.info("drug entries outside the Prescribable subset: %d of %d (%d keys, %d ingredients); by source %s",
+             len(op), len(dr), op.key.nunique(), op.norm_ids.explode().nunique(),
+             op.explode("sources").sources.value_counts().to_dict())
+    rxk = set(dr[dr.sources.map(lambda v: any(x.startswith("rxnorm:") for x in v))].key)
     lk = set(dr[dr.sources.map(lambda v: any(x.startswith("fda_label") for x in v))].key)
     log.info("drug keys: RxNorm %d, FDA label names %d, both %d, label-only %d",
              len(rxk), len(lk), len(rxk & lk), len(lk - rxk))

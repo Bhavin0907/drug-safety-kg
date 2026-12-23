@@ -27,6 +27,23 @@ tables and repeats, char_start/char_end into the stored section text, span_start
 unit, in_xref for spans inside a cross-reference), the match (entity_type, norm_ids, norm_name,
 dict_sources, variant_rules, match_case, n_types_for_span) and extractor_version (git commit).
 
+False-positive rules. Rows are never deleted: a rule sets suppressed = True and names itself in
+rule, so later steps skip the row and the decision stays auditable. Two kinds (RULES below):
+  flat     the string is never the intended entity in label text, so every match of that type is
+           suppressed: lab analytes matched as drugs (creatinine, glucose, potassium, uric acid,
+           phosphorus), "placebo" (a comparator), endogenous hormones and metabolites (serotonin,
+           prolactin, aldosterone), organisms and acronym clashes that come in with the RxNorm names
+           outside the Prescribable subset, "DNA" as a target and "RNA" as a drug, and generic
+           category words matched as reactions ("adverse reaction", "adverse event").
+  context  the string can be genuine, so it is suppressed only in a context that rules it out:
+           "death" as a reaction inside a history phrase ("family history of sudden death");
+           "pregnancy" as a reaction unless the sentence is about contraceptive failure (otherwise
+           it names a population, "use during pregnancy"; "unintended pregnancy" is a longer term
+           and matches on its own); "PAH" as a gene symbol unless the sentence mentions phenylalanine
+           or hydroxylase (otherwise it is pulmonary arterial hypertension); "lead" unless the
+           sentence is about lead poisoning or chelation (otherwise the verb); "fiber" unless dietary
+           fiber; a bare salt name (acetate, citrate) when it directly follows a DRUG mention.
+
 Outputs (data/processed/): label_mentions; ner_only_review.csv (NER-only strings by frequency, with one
 example each, for reviewing what the dictionaries miss). Log: logs/mentions.log (progress every 100
 labels; per-type counts; dictionary/NER agreement; NER-only samples).
@@ -73,7 +90,8 @@ class Matcher:
                 self.entries[r.key].append({
                     "entity_type": TYPE_OF[name], "norm_ids": list(r.norm_ids), "norm_name": r.norm_name,
                     "dict_sources": list(r.sources), "variant_rules": list(r.variant_rules),
-                    "match_case": r.match_case, "surface": r.surface, "dictionary": name})
+                    "match_case": r.match_case, "surface": r.surface, "dictionary": name,
+                    "outside_prescribable": bool(getattr(r, "outside_prescribable", False))})
         self.prefixes: set[str] = set()
         for k in self.entries:
             toks = tokens(k)
@@ -112,6 +130,69 @@ class Matcher:
             else:
                 i += 1
         return out
+
+
+RULES = [  # (name, kind, entity_type, lower-case strings, test for "genuine" or None, why)
+    ("lab_analyte", "flat", "DRUG", {"creatinine", "glucose", "potassium", "uric acid", "phosphorus"}, None,
+     "laboratory analyte (serum creatinine, blood glucose, serum potassium), not a drug taken"),
+    ("placebo", "flat", "DRUG", {"placebo", "placebos"}, None,
+     "trial comparator; no interaction or reaction fact is ever about placebo itself"),
+    ("endogenous_substance", "flat", "DRUG",
+     {"serotonin", "prolactin", "aldosterone", "xanthine", "glycogen", "cyclic amp", "guanine", "guanosine",
+      "adenine", "inosine", "arachidonic acid", "androstenedione", "nadh", "coenzyme a", "lanosterol",
+      "aminobutyric acid", "triphosphate"}, None,
+     "the body's own hormone, transmitter or metabolite named in mechanism text, not a drug taken"),
+    ("organism", "flat", "DRUG",
+     {"clostridioides difficile", "hepatitis b virus", "hepatitis c virus", "escherichia coli",
+      "staphylococcus aureus", "epstein-barr virus", "pseudomonas aeruginosa", "mycobacterium tuberculosis",
+      "campylobacter jejuni"}, None,
+     "an organism (RxNorm lists it for vaccines or allergen extracts), not a drug in label text"),
+    ("acronym_clash", "flat", "DRUG", {"diamond", "tin"}, None,
+     "a trial acronym (DIAMOND) or abbreviation (TIN, tubulointerstitial nephritis), never the substance"),
+    ("nucleic_acid", "flat", "TARGET", {"dna"}, None, "DNA is a molecule class, not a specific target"),
+    ("nucleic_acid", "flat", "DRUG", {"rna"}, None, "RNA is a molecule class (viral load, synthesis), not a drug"),
+    ("generic_reaction", "flat", "REACTION",
+     {"adverse reaction", "adverse reactions", "adverse event", "adverse events", "adverse drug reaction",
+      "adverse drug reactions", "no adverse effect"}, None, "category word, names no specific reaction"),
+    ("death_history", "context", "REACTION", {"death", "deaths"}, "history",
+     "a death in the patient's or family history is not an outcome of the drug"),
+    ("pregnancy_not_outcome", "context", "REACTION", {"pregnancy", "pregnancies"},
+     re.compile(r"contracepti", re.I),
+     "pregnancy names a population unless the sentence is about contraceptive failure"),
+    ("pah_not_gene", "context", "TARGET", {"pah"}, re.compile(r"phenylalanine|hydroxylase", re.I),
+     "PAH means pulmonary arterial hypertension unless phenylalanine hydroxylase is meant"),
+    ("lead_verb", "context", "DRUG", {"lead"},
+     re.compile(r"lead (poisoning|intoxication|encephalopathy|level|concentration|exposure)|blood lead|chelat", re.I),
+     "'lead' is the verb ('may lead to') unless the sentence is about lead poisoning or chelation"),
+    ("fiber_not_dietary", "context", "DRUG", {"fiber", "fibre"}, re.compile(r"dietary fib|fib(er|re) intake", re.I),
+     "'fiber' is anatomy (nerve or muscle fiber) unless dietary fiber, which can bind oral drugs, is meant"),
+    ("salt_fragment", "context", "DRUG",
+     {"acetate", "citrate", "fumarate", "oxalate", "thiocyanate", "picrate", "mesylate", "maleate", "tartrate"},
+     "after_drug",
+     "a salt name right after a drug name is part of that drug's name ('levomethadyl acetate'); alone it can "
+     "be the substance itself ('citrate anticoagulation')"),
+]
+HISTORY = re.compile(r"\bhistory of\b[^.;]*$", re.I)
+
+
+def apply_rules(M: pd.DataFrame, unit_text: pd.Series) -> pd.DataFrame:
+    M = M.assign(suppressed=False, rule=None)
+    low = M.text.str.lower()
+    drug_ends = set(zip(M.sent_id[M.entity_type == "DRUG"], M.span_end[M.entity_type == "DRUG"]))
+    for name, kind, etype, words, test, _ in RULES:
+        hit = (M.entity_type == etype) & low.isin(words) & ~M.suppressed
+        if kind == "context" and hit.any():
+            def genuine(r):
+                t = unit_text[r.sent_id]
+                if test == "history":  # suppressed when "history of" precedes the word in its clause
+                    return not HISTORY.search(t[:r.span_start])
+                if test == "after_drug":  # suppressed when a DRUG mention ends one space before it
+                    return (r.sent_id, r.span_start - 1) not in drug_ends
+                return bool(test.search(t))
+            keep = M[hit].apply(genuine, axis=1)
+            hit = hit & ~keep.reindex(M.index, fill_value=True)
+        M.loc[hit, ["suppressed", "rule"]] = [True, name]
+    return M
 
 
 def git_version() -> str:
@@ -167,6 +248,7 @@ def main() -> None:
                                  "dict_sources": sorted({i for x in same for i in x["dict_sources"]}),
                                  "variant_rules": sorted({i for x in same for i in x["variant_rules"]}),
                                  "match_case": first["match_case"], "n_types_for_span": len(types),
+                                 "outside_prescribable": all(x["outside_prescribable"] for x in same),
                                  "detected_by": "both" if n else "dictionary",
                                  "ner_label": n[3] if n else None, "ner_start": n[0] if n else None,
                                  "ner_end": n[1] if n else None, "ner_text": n[2] if n else None,
@@ -179,7 +261,7 @@ def main() -> None:
                 rows.append({**base, "span_start": s, "span_end": e, "char_start": r.char_start + s,
                              "char_end": r.char_start + e, "text": txt, "entity_type": None, "norm_ids": [],
                              "norm_name": None, "dict_sources": [], "variant_rules": [], "match_case": None,
-                             "n_types_for_span": 0, "detected_by": "ner", "ner_label": lab, "ner_start": s,
+                             "n_types_for_span": 0, "outside_prescribable": False, "detected_by": "ner", "ner_label": lab, "ner_start": s,
                              "ner_end": e, "ner_text": txt, "exact_boundary": False,
                              "overlaps_other_type": other,
                              "in_xref": any(overlap(s, e, a, b) for a, b in xr)})
@@ -192,6 +274,7 @@ def main() -> None:
                  extractor_version=version)
     M.insert(0, "mention_id", M.sent_id + ":" + M.span_start.astype(str) + "-" + M.span_end.astype(str)
              + ":" + M.entity_type.fillna(M.ner_label))
+    M = apply_rules(M, u.set_index("sent_id").text)
     if not M.mention_id.is_unique:
         raise SystemExit("duplicate mention ids")
     chk = M.merge(u[["sent_id", "text"]].rename(columns={"text": "unit"}), on="sent_id")
@@ -204,6 +287,15 @@ def main() -> None:
 
 
 def report(M: pd.DataFrame, u: pd.DataFrame) -> None:
+    for name, kind, etype, words, _, why in RULES:
+        cand = (M.entity_type == etype) & M.text.str.lower().isin(words)
+        log.info("rule %s (%s, %s): %d of %d matches suppressed; %s", name, kind, etype,
+                 int(((M.rule == name) & (M.entity_type == etype)).sum()), int(cand.sum()), why)
+    op = M[M.outside_prescribable.fillna(False).astype(bool) & ~M.suppressed]
+    log.info("DRUG mentions matched only through RxNorm names outside the Prescribable subset, after rules: %d (%d strings; "
+             "detected_by %s); most frequent %s", len(op), op.text.str.lower().nunique(),
+             op.detected_by.value_counts().to_dict(), op.text.str.lower().value_counts().head(25).to_dict())
+    M = M[~M.suppressed]
     clean = ~M.is_highlights & ~M.in_table & ~M.table_like & M.dup_of.isna() & (M.kind == "sentence")
     log.info("units scanned: %d (%s); rows by detected_by: %s", len(u), u.kind.value_counts().to_dict(),
              M.detected_by.value_counts().to_dict())
