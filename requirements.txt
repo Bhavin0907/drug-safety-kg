@@ -8,3 +8,11 @@ neo4j==6.4.1
 psycopg2-binary==2.9.13
 jupyter==1.1.1
 pyarrow==26.0.1
+# Phase 2 step 2.4: SapBERT embeddings (CPU-only torch from the PyTorch index)
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.16.0+cpu
+sentence-transformers==6.3.0
+transformers==5.27.1
+tokenizers==0.23.3
+huggingface-hub==2.8.0
+safetensors==0.8.0
