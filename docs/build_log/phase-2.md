@@ -1,0 +1,237 @@
+# Phase 2: Entity Extraction and Normalisation
+
+*Draft covering steps 2.1 to 2.4a (2026-12-24). Steps 2.4b (normalisation cut-offs and ambiguity), 2.5 (negation and certainty), 2.6 (relations) and 2.7 (evaluation) are not yet built; their results go in the slots marked **[SLOT]**, which need the annotated gold set. Every number in this entry comes from the logged runs (`logs/*.log`) or the output tables in `data/processed/`. Extractor version for the mention and normalisation outputs: commit `41e48c8`.*
+
+## What was built
+
+Phase 2 turns the FDA label text collected in Phase 1 into located, typed and normalised entity mentions, each traceable to the label version, section and character span it came from. These mentions are the raw material for the label-derived edges of the knowledge graph (Phase 3), and their provenance fields (label set ID, version, effective date, extraction method and extractor version) are what Novelty 1 attaches to every edge. The pipeline is deliberately layered: a deterministic dictionary matcher built from the Phase 1 vocabularies supplies identifiers, a biomedical named-entity recogniser (scispaCy) is run independently as a recall check, and an embedding model (SapBERT) proposes identifiers only for what the dictionaries miss. A 210-sentence gold standard, drawn and set up for annotation in this phase, will score every layer.
+
+| Step | Script | Purpose |
+|---|---|---|
+| 2.1 | `src/extract/label_sentences.py` | Label sections cut into headings, sentences and tables with exact character offsets |
+| (gold) | `src/extract/gold_sample.py`, `src/extract/annotation_lookup.py` | Gold sample draw, Label Studio tasks, identifier lookup sheet for annotators |
+| 2.2 | `src/extract/dictionaries.py` | Extraction dictionaries for drugs, drug classes, targets, conditions and reactions |
+| 2.3 | `src/extract/ner_spans.py`, `src/extract/mentions.py` | scispaCy pass; dictionary longest-match detection; agreement; false-positive rules |
+| 2.4a | `src/extract/normalise.py` | Normalisation cascade for mentions found only by scispaCy (exact, variant, fuzzy, SapBERT) |
+
+**Environments.** scispaCy 0.6.2 requires numpy below 2.0, while the pipeline's pandas 3.1.2 requires numpy 2.0.2 or later, so the recogniser runs in a separate environment (`.venv-ner`, pinned in `requirements-ner.txt`: spaCy 3.7.5, scispaCy 0.6.2, model `en_ner_bc5cdr_md` 0.5.4 with its archive checksum) and exchanges data with the pipeline only through a Parquet file. The embedding model runs in the main environment on CPU (torch 2.16.0, sentence-transformers 6.3.0; pinned in `requirements.txt`). Label Studio 1.23.2 has its own environment (`requirements-annotation.txt`).
+
+## Steps
+
+### Step 2.1: Sentences, headings and tables from label sections
+
+**Input.** The 1,019 FDA label rows of Phase 1 (one per ingredient) correspond to 1,018 distinct SPL documents (zinc and zinc chloride share one label); raw openFDA responses were found for all 1,018, which supply the HTML tables that the Phase 1 table does not keep.
+
+**Segmentation.** Each section string is cut into units, which are headings (section titles, numbered subsection headings and the standard subsection headings of older labels) and sentences, by deterministic rules with no model. Sentence boundaries are a terminal punctuation mark followed by whitespace and an upper-case letter, digit, bullet or opening bracket, unless the preceding word is an abbreviation; bullets start a new sentence; a highlights cross-reference such as "( 5.1 )" stays with the sentence it ends. In openFDA text a numbered subsection heading runs straight into its first sentence ("7.1 Warfarin or Coumarin Derivatives Prolongation of PT…"); the heading is taken as the run of title-like words after the number, and the sentence begins at the capitalised word found by stepping back from the first ordinary lower-case word. Nothing is deleted or rewritten: every unit stores character offsets into the unmodified section string, and cross-references are kept in the text with their spans recorded so that later steps can ignore them.
+
+**Flags instead of deletion.** Four kinds of text would otherwise be counted twice or read as prose, and each is flagged rather than removed: the highlights summary of current-format labels (sentences ending in a bare section reference, and the highlights box inside boxed warnings); HTML tables, which are parsed into rows and located in the flattened text by matching their cells in order; sections that hold their own text twice (openFDA sometimes stores a section once run together and once with line breaks); and the Drug Interactions text that older labels repeat inside Precautions.
+
+**Counts (from `logs/label_sentences.log`).**
+
+| Quantity | Value |
+|---|---|
+| Units | 125,423 (109,898 sentences, 11,010 headings, 4,515 titles) |
+| Offset check | 0 mismatches; no overlapping units; 99.98% of non-space characters covered by a unit |
+| Numbered subsection headings | 6,793 (5 unresolved); unnumbered headings 4,217 |
+| Sentences in highlights | 8,069 |
+| Sentences inside a located table / table-like outside one | 6,804 / 128 |
+| Sentences repeating other text (`dup_of`) | 2,213 (Drug Interactions repeated in Precautions), 288 (section holding its own text twice) |
+| Sentences outside highlights, tables and repeats | 92,495 |
+| Sentence length (tokens) | median 19, 90th percentile 39, 99th percentile 103, maximum 975; 1,144 sentences longer than 100 tokens |
+| Tables | 1,780 parsed, 1,587 located in the text (89.2%), 31,901 rows (26,877 in Adverse Reactions) |
+
+| Section | Sentences | Section group | Sentences | Outside highlights, tables and repeats |
+|---|---|---|---|---|
+| Adverse reactions | 32,066 | Adverse reactions | 32,066 | 25,847 |
+| Warnings and precautions (PLR) | 29,939 | Warnings (three sections) | 55,681 | 49,679 |
+| Precautions (older format) | 17,007 | | | |
+| Warnings (older format) | 8,735 | | | |
+| Drug interactions | 12,302 | Drug interactions | 12,302 | 9,485 |
+| Contraindications | 3,772 | Contraindications | 3,772 | 2,598 |
+| Boxed warning | 3,690 | Boxed warning | 3,690 | 2,504 |
+| Mechanism of action | 2,387 | Mechanism of action | 2,387 | 2,382 |
+
+**Outputs.** `label_sentences` (headings and sentences with offsets, section, subsection and flags), `label_tables` (table rows); `logs/label_headings_sample.txt` (fixed-seed sample of heading splits for manual checking).
+
+**Figures to include.** Sentences per section group, split into clean text, highlights, tables and repeats (stacked bars); the sentence-length distribution.
+
+**Open questions.** Table rows (31,901, most of them adverse-reaction incidence tables) are not yet used for extraction; they carry reaction frequencies by arm that could become edge attributes in Phase 3.
+
+### Gold standard and annotation set-up
+
+**Population.** The gold set represents sentences that are outside highlights, tables and repeats and are 4 to 100 tokens long: 90,714 sentences (warnings 49,162; adverse reactions 24,878; drug interactions 9,378; boxed warning 2,479; contraindications 2,439; mechanism of action 2,378). Highlights and repeats are excluded because the same statements recur in the full text; the length limits remove heading fragments and flattened tables.
+
+**Design.** Two groups are drawn with fixed seeds, each sampling stage using its own random stream so that changing one stage leaves the others' draws unchanged (`docs/annotation/guidelines.md`, §9).
+
+| Group | Size | Draw | Used for |
+|---|---|---|---|
+| Stratified | 150 | 25 at random from each of the six section groups | All extraction scores; negation and certainty |
+| Negation supplement | 60 | 30 drug-interaction and 30 adverse-reaction sentences containing a word from a fixed list (*no, not, without, neither, nor, absence, unchanged, did not, similar to placebo*), not in the stratified group | Negation and certainty only |
+| Shared (subset of stratified) | 50 | At random from the stratified group | Inter-annotator agreement |
+
+A random sample alone would contain too few negated statements to estimate negation recall, while a sample selected for negative wording would bias every other score; the overall extraction F1 is therefore computed on the stratified group only. The negation word list was fixed and saved before any negation rule was written, so the pipeline is not scored on sentences selected by its own rules.
+
+**Boilerplate rule (pinned 2026-12-23).** Many labels repeat stock sentences that contain negation words but no relation ("Because these reactions are reported voluntarily from a population of uncertain size, it is not always possible…"). A sentence is boilerplate when its first 12 words, lower-cased and reduced to the letters a–z and spaces, are shared by sentences in 10 or more distinct labels, counted over all eligible sentences. The rule flags 8,456 eligible sentences (429 distinct openings) and is applied to the supplement pool only, so the stratified group keeps boilerplate in its natural proportion. It removed 13 of 1,904 drug-interaction candidates and 967 of 2,823 adverse-reaction candidates, leaving pools of 1,891 sentences (480 labels) and 1,856 sentences (627 labels). The removed sentences are saved beside the sample (`data/gold/negation_boilerplate_excluded.csv`). Each pool is ranked by one random draw and saved, so that a top-up of 20 sentences (10 + 10), if needed, is simply the next ranks.
+
+**Sample.** 210 sentences from 185 labels (median 20 tokens, maximum 92). The stratified draw covers Warnings and Precautions 12, Precautions 9 and Warnings 4 within the warnings group. The 50 shared sentences come from all six groups (mechanism of action 13, boxed warning 10, adverse reactions 9, contraindications 8, drug interactions 6, warnings 4). 23 of the 150 stratified sentences contain a word from the negation list. The manifest of sampled sentences, the word list with the rule and seeds, and the excluded boilerplate are tracked in version control (`data/gold/`); the task files are not.
+
+**Annotation scheme.** Annotators mark five entity types (DRUG, DRUG_CLASS, TARGET, REACTION, CONDITION), eight relation types (CAUSES, CONTRAINDICATED_IN, INTERACTS_WITH, METABOLIZED_BY, INHIBITS, INDUCES, TREATS, OUTCOME_OF) and, on every relation, polarity, certainty and (for interactions) significance and DDIExtraction 2013 interaction type. Because most label sentences do not name the drug the label is about, each task text is prefixed with a virtual "[LABEL DRUG]" mention, pre-marked by a prediction, which relations can attach to; gold offsets map back to the sentence by subtracting the 13-character prefix. A second pass assigns identifiers from a lookup sheet of 25,939 names (DRUG 14,054; TARGET 5,385; CONDITION 3,392; DRUG_CLASS 3,108), with reactions found through a search command so that no MedDRA term list is written to disk; mentions with no suitable identifier are marked NONE rather than forced onto the nearest term. The Label Studio configuration, an annotator how-to and a launcher with telemetry disabled are in `docs/annotation/`; a full import and export round trip of the 210 tasks was checked on a test instance. The guidelines are version 0.2, a draft pending review.
+
+**Results to report after annotation.**
+
+> **[SLOT: annotation]** Annotation dates and annotators. Counts of gold mentions by type and relations by type. Inter-annotator agreement on the 50 shared sentences: mention F1 (exact and overlapping spans), relation F1, Cohen's kappa for type, polarity, certainty and significance. Number of adjudicated disagreements and guideline changes (with dates).
+
+> **[SLOT: negation size check]** Negated relations in the stratified group alone; negated relations in both groups together; whether the 20-sentence top-up was annotated (only if the combined count is below 50).
+
+### Step 2.2: Extraction dictionaries
+
+**Principle.** A dictionary maps surface forms to identifiers, and every mention later inherits the identifier and the source of the entry it matched. All entries share one matching key (Unicode NFKC, lower case, trademark signs removed, dashes and quotes unified, whitespace collapsed; FAERS's "^" spelling of the apostrophe is mapped to "'"), and each records its sources, any variant rule that produced it and a case rule: brand names must appear capitalised in the text (so "Today" the brand does not match "today"), and gene symbols and transporter aliases must match exactly.
+
+**Sources.**
+
+- *DRUG.* The Phase 1 RxNorm name lookup (ingredient, salt, brand and synonym names resolved to ingredient RxCUIs), the brand and generic names of each FDA label, and the RxNorm concepts outside the Prescribable subset (below).
+- *DRUG_CLASS.* DrugCentral pharmacologic classes (FDA EPC, MoA, CS and EXT; MeSH pharmacological actions) and the DrugCentral interaction classes that are groups (47 of 1,280, such as "Strong CYP3A4 Inhibitors"). ChEBI roles (generic words such as "inhibitor"), FDA physiologic effects and FDA chemical/ingredient entries are left out; 8,091 of 16,344 class rows are kept. 16 curated aliases map common abbreviations and plurals to their classes (NSAIDs, SSRIs, SNRIs, MAOIs, ACE inhibitors, ARBs, beta blockers, PPIs, TCAs, statins).
+- *TARGET.* DrugCentral target names and human gene symbols of three or more characters, with "CYP 3A4" spacing variants and 14 transporter aliases (P-gp to ABCB1, BCRP to ABCG2, CYP3A to its four genes and so on).
+- *CONDITION.* DrugCentral indication and contraindication concepts and their SNOMED names, excluding procedures and substances (3,167 of 3,252 concepts kept), plus SIDER indication terms.
+- *REACTION.* The MedDRA preferred terms that occur in FAERS or SIDER, with US spellings of British terms. As required by the project's licensing rule, the REACTION dictionary and the SIDER-indication part of CONDITION are rebuilt in memory whenever needed and never written out; only their counts are logged.
+
+Every alias must name a class or target that exists in the source tables, and the script stops if one does not.
+
+**Drugs outside the Prescribable subset.** The RxNorm Current Prescribable Content omits withdrawn and non-US drugs that labels still name in interaction and warning text (indinavir, saquinavir, Coumadin, guanethidine). The full RxNorm concept list from RxNav contains 27,403 ingredient, precise-ingredient, brand and multi-ingredient concepts, of which 14,418 are not in the Prescribable files (8,828 ingredients, 2,887 multi-ingredient concepts, 1,731 precise ingredients, 972 brands). Precise ingredients, brands and multi-ingredient concepts are mapped to their ingredients through RxNav (35 have none), and the resulting entries carry `outside_prescribable = True` when every source of the entry lies outside the subset, so that Phase 3 can include or exclude them and the drug universe remains exactly described. These names only fill gaps: an entry is dropped when its key is already held by another dictionary (23 entries, e.g. *acetylcholinesterase*, *biguanide*, *cholecystokinin*), so that adding them changes no existing class, target or reaction key. 14,352 drug entries (9,987 ingredients) come only from outside the subset.
+
+**Precedence.** When the same key is in several dictionaries, DRUG takes precedence over DRUG_CLASS, and both over CONDITION and REACTION, because in label text such strings name the substance: FDA chemical-structure classes include single substances ("Heparin"), a singular variant can turn a class into a drug name ("Amphetamines"), and some DrugCentral contraindication concepts are drugs ("Fluvoxamine"). Classes lose 31 entries (26 keys), conditions 2 and reactions 4 under this rule. TARGET keys are left in both dictionaries (5 keys, e.g. *thrombin*, *plasminogen*), to be resolved by context.
+
+**Counts (from `logs/dictionaries.log`).**
+
+| Dictionary | Entries | Keys | Identifiers | Ambiguous keys (several identifiers) |
+|---|---|---|---|---|
+| DRUG | 30,429 | 30,396 | 14,717 | 32 |
+| DRUG_CLASS | 2,269 | 1,954 | 1,141 | 269 |
+| TARGET | 4,277 | 3,313 | 2,465 | 565 |
+| CONDITION (DrugCentral) | 3,295 | 3,252 | 3,165 | 39 |
+| CONDITION (SIDER indication terms) | 2,418 | 2,418 | 2,213 | 0 |
+| REACTION | 15,739 | 15,739 | 14,417 | 0 |
+
+Of the drug keys from the Prescribable lookup and the labels, 15,854 come from RxNorm and 1,347 from label brand and generic names, 1,151 of them in both, so 196 drug names are known only from a label. Reaction terms number 14,366 from FAERS and 4,250 from SIDER, 4,199 in both (10,167 FAERS only, 51 SIDER only); 1,322 reaction entries are US-spelling variants. Of the 2,213 SIDER indication terms, 2,094 are also reaction terms. Keys shared between dictionaries: conditions and reactions 740; DrugCentral conditions and SIDER indication terms 555; reactions and SIDER indication terms 2,285. These overlaps are expected (a disorder can be both an indication and an adverse reaction) and are resolved by section and context, not by the dictionaries.
+
+**Outputs.** `dict_drugs`, `dict_classes`, `dict_targets`, `dict_conditions`, `dict_summary`, `dict_overlaps` (Parquet); reaction and SIDER-indication dictionaries in memory only.
+
+**Figures to include.** Dictionary sizes by source (stacked bars), with the share of drug entries from outside the Prescribable subset; key overlaps between dictionaries (matrix).
+
+### Step 2.3: Mention detection
+
+**scispaCy pass.** The scispaCy model `en_ner_bc5cdr_md` (trained on the BioCreative V CDR corpus, entity types CHEMICAL and DISEASE) was run over every sentence and heading, with the tagger, parser, lemmatiser and attribute ruler disabled, since only the recogniser's spans are used. The pass covers 120,908 units in 1,002 labels and finds 266,743 spans (161,712 DISEASE, 105,031 CHEMICAL) in 91,545 units, with all offsets verified against the unit text. Drug interaction sections are dominated by CHEMICAL spans (27,657 against 4,262 DISEASE), adverse reaction sections by DISEASE spans (83,921 against 20,093).
+
+**Dictionary pass.** Each unit is tokenised into runs of letters and digits and single punctuation characters, so that a match always begins and ends on a word boundary ("ALT" never matches inside "ALTERNATIVE") while punctuated names still match ("P-gp", "5-lipoxygenase"). Candidate keys are built from tokens exactly as dictionary keys are built, and the longest candidate found in any dictionary is taken, scanning left to right; a prefix set of 107,458 entries stops extending a candidate as soon as no key begins with it (54,021 keys in total). A span found in several dictionaries yields one row per entity type.
+
+**Combining the passes.** CHEMICAL spans are compatible with DRUG, DRUG_CLASS and TARGET, and DISEASE spans with REACTION and CONDITION. A dictionary span overlapping a compatible scispaCy span is marked `detected_by = both` (with a flag for identical boundaries), otherwise `dictionary`; a scispaCy span overlapping no compatible dictionary span becomes a row with `detected_by = ner` and no identifier, to be normalised in step 2.4. Every row carries the label's provenance (set ID, SPL ID, version, effective date, label ingredients, format and combination flags), its location (section, subsection, unit flags, offsets into the unit and into the section, whether the span lies inside a cross-reference), the match (type, identifiers, dictionary sources, variant rule, case rule) and the extractor version (git commit).
+
+**False-positive rules.** Rows are never deleted: a rule sets `suppressed = True` and records its name, so the decision stays auditable and can be reversed. Two kinds of rule are used. A *flat* rule applies where the string is never the intended entity in label text. A *context* rule applies where the string can be genuine, and suppresses it only in a context that rules it out. Each rule was chosen after reading a fixed-seed sample of the term in its sentences.
+
+| Rule | Kind | Type | Suppressed / matches | Reason |
+|---|---|---|---|---|
+| `lab_analyte` (creatinine, glucose, potassium, uric acid, phosphorus) | flat | DRUG | 2,302 / 2,302 | A laboratory measurement, not a drug taken |
+| `placebo` | flat | DRUG | 7,131 / 7,131 | A trial comparator; no fact is about placebo itself |
+| `endogenous_substance` (serotonin, prolactin, aldosterone, …) | flat | DRUG | 617 / 617 | The body's own hormones and metabolites, named in mechanism text |
+| `organism` (*Clostridioides difficile*, hepatitis B virus, …) | flat | DRUG | 116 / 116 | Listed in RxNorm for vaccines or allergen extracts; not drugs in label text |
+| `acronym_clash` (DIAMOND, TIN) | flat | DRUG | 36 / 36 | A trial acronym and the abbreviation of tubulointerstitial nephritis |
+| `nucleic_acid` | flat | TARGET (DNA), DRUG (RNA) | 220 / 220; 37 / 37 | Molecule classes, not specific targets or drugs |
+| `generic_reaction` ("adverse reaction", "adverse event", …) | flat | REACTION | 2,230 / 2,230 | Category words that name no specific reaction |
+| `death_history` | context | REACTION | 2 / 1,516 | Suppressed only inside a "history of" phrase |
+| `pregnancy_not_outcome` | context | REACTION | 2,036 / 2,080 | A population ("use during pregnancy") unless the sentence is about contraceptive failure |
+| `pah_not_gene` | context | TARGET | 85 / 86 | Pulmonary arterial hypertension unless phenylalanine hydroxylase is meant |
+| `lead_verb` | context | DRUG | 892 / 893 | The verb ("may lead to") unless the sentence is about lead poisoning or chelation |
+| `fiber_not_dietary` | context | DRUG | 3 / 8 | Nerve or muscle fibre unless dietary fibre, which can bind oral drugs, is meant |
+| `salt_fragment` (acetate, citrate, …) | context | DRUG | 17 / 72 | Part of the preceding drug's name ("levomethadyl acetate"); alone it can be the substance itself |
+
+In total 15,724 of 461,652 mention rows are suppressed. Several of the DRUG rules (placebo, lead, the endogenous substances, organisms and acronyms) became necessary only after the drug names from outside the Prescribable subset were added, and were written after inspecting the matches those names produced. After the rules, 2,285 DRUG mentions (270 distinct strings) are matched only through names outside the Prescribable subset, 1,791 of them also found by scispaCy; the most frequent are saquinavir (140), indinavir (130), grapefruit juice (97), paclitaxel protein-bound (92), tenofovir (61), gold (61), guanethidine (54) and tyramine (52).
+
+**Counts (from `logs/mentions.log`).** After suppression, 445,928 rows remain: 311,832 found by both passes, 80,364 by the dictionaries only and 53,732 by scispaCy only. Dictionary mentions by type, over all units and over "clean" sentences (outside highlights, tables and repeats):
+
+| Type | Mentions (all units) | Clean sentences | Distinct strings | Identifiers | Mentions with several identifiers | Most frequent strings |
+|---|---|---|---|---|---|---|
+| REACTION | 139,289 | 101,129 | 3,561 | 3,522 | 0 | hypersensitivity, nausea, diarrhea, rash, vomiting |
+| CONDITION | 128,643 | 93,128 | 1,964 | 2,414 | 54,280 | hypersensitivity, nausea, diarrhea, rash, bleeding |
+| DRUG | 97,366 | 76,032 | 2,366 | 1,628 | 516 | ritonavir, alcohol, warfarin, aspirin, lithium |
+| DRUG_CLASS | 21,405 | 16,927 | 559 | 439 | 6,711 | NSAIDs, corticosteroids, benzodiazepines, insulin |
+| TARGET | 5,493 | 4,267 | 189 | 309 | 2,163 | CYP3A4, CYP3A, CYP2D6, prothrombin, ACE |
+
+The dictionary produces 278,678 distinct spans, of which 115,556 are found in more than one dictionary, most often as both CONDITION and REACTION (44,226). Whether a disorder is an indication, a contraindicating condition or an adverse reaction depends on its section and sentence, and is settled in later steps.
+
+**Agreement between the passes (clean sentences).**
+
+| | CHEMICAL vs DRUG / DRUG_CLASS / TARGET | DISEASE vs REACTION / CONDITION |
+|---|---|---|
+| Dictionary spans | 96,948 | 113,160 |
+| … also found by scispaCy | 70,703 (72.9%); identical boundaries 63,501 | 91,125 (80.5%); identical boundaries 76,572 |
+| scispaCy spans | 79,377 | 123,030 |
+| … overlapping a dictionary span | 69,892 (88.1%) | 89,852 (73.0%) |
+| scispaCy only | 9,485 (1,597 strings); 1,549 inside a dictionary span of another type | 33,178 (5,032 strings); 700 inside a dictionary span of another type |
+| Both / union | 66.4% | 62.3% |
+
+The two passes are complementary rather than redundant. The dictionaries find drug classes, targets and gene symbols that scispaCy's CHEMICAL type covers poorly, and reaction terms that are not disease names ("QT prolongation", "INR increased"); scispaCy finds paraphrases and inflected forms the dictionaries lack. The most frequent scispaCy-only strings show three groups: inflections and synonyms of known terms (seizures, convulsions, confusion, weight gain, stroke, blurred vision), abbreviations (CDAD, DRESS, MDD, NMS, MPA, MMF), and recogniser errors ("1-800-FDA-1088", "be", "discontinue").
+
+**Outputs.** `ner_spans` (scispaCy spans with model and library versions), `label_mentions` (one row per mention and type, with provenance, flags and rule), `ner_only_review.csv` (scispaCy-only strings by frequency with an example each).
+
+**Figures to include.** Dictionary and scispaCy overlap per entity group (Venn or bar); mentions per section and type (heat map); the false-positive rule table above.
+
+### Step 2.4a: Normalisation of scispaCy-only mentions
+
+**Method.** Mentions found only by scispaCy have no identifier. Each distinct string passes through a cascade that stops at the first method giving an answer: (1) *exact*: its key is a dictionary key of a compatible type; (2) *variant*: a deterministic rewrite gives a key, namely plural to singular, a version-controlled list of 23 clinical abbreviations (each expansion must itself be a dictionary key, or the script stops), or a word-order rule ("elevated INR" to "INR increased"); (3) *fuzzy*: the three best keys by rapidfuzz token-sort ratio; (4) *embedding*: the three nearest keys by cosine similarity of SapBERT embeddings. SapBERT (`cambridgeltl/SapBERT-from-PubMedBERT-fulltext`, revision `090663c3`, [CLS] pooling as in the original model) is a PubMedBERT encoder trained so that synonymous biomedical names lie close together, which makes it suited to linking paraphrases such as "confusion" to the preferred term "confusional state". Exact and variant matches are accepted. Fuzzy and embedding results are stored as ranked candidates with their scores and are not yet accepted, because their acceptance thresholds are to be set on annotated data rather than chosen by inspection; both are computed for every unresolved string so that the calibration can compare them.
+
+Two safeguards were added after the first run. scispaCy spans lying inside a dictionary span of another type are not normalised, because they are fragments of a longer term the dictionary already read ("serotonin" in "serotonin syndrome", "alanine" in "alanine aminotransferase increased"). Mapped mentions also pass through the step 2.3 false-positive rules under their mapped type, so that the recogniser cannot reintroduce what the rules removed.
+
+**Counts (from `logs/normalise.log`).** Of 53,732 scispaCy-only mentions, 3,249 lie inside a dictionary span of another type (CHEMICAL 2,394, DISEASE 855) and 50,483 are normalised.
+
+| | CHEMICAL | DISEASE |
+|---|---|---|
+| Mentions normalised | 10,876 | 39,607 |
+| Distinct strings | 1,680 | 5,253 |
+| Vocabulary (compatible keys) | 35,658 | 18,363 |
+| Mapped by exact key | 5 | 0 |
+| Mapped by variant | 125 (abbreviation 81, plural 44) | 7,735 (plural 5,944, abbreviation 1,766, word order 25) |
+| … of which suppressed by a step 2.3 rule | 3 | 115 |
+| Accepted (mapped, not suppressed) | 127 | 7,620 |
+| Candidates only | 10,746 | 31,872 |
+| Top embedding score, median (10th–90th percentile) | 0.734 (0.544–0.947) | 0.867 (0.685–0.966) |
+| Top fuzzy score, median | 0.750 | 0.769 |
+| Fuzzy and embedding agree on the top key | 1,228 (11.4%) | 5,564 (17.5%) |
+
+The 118 suppressed mappings are generic reaction words (114), endogenous substances (3) and one death in a history phrase. Among the most frequent unresolved strings (`norm_review.csv`), the top embedding candidate is often the intended term (confusion to *confusional state*, 0.933; blurred vision to *vision blurred*, 0.984; tumor to *neoplasm*, 0.920; diabetes to *diabetes mellitus*, 0.972), recogniser errors score low ("1-800-FDA-1088", 0.544; "discontinue", 0.636), but some plausible-looking scores are wrong (antacids to *anti-ulcer agent*, 0.653). The low agreement between the fuzzy and embedding top keys shows that the two methods capture different kinds of similarity, spelling versus meaning, which is why the choice between them is left to calibration.
+
+**Outputs.** `label_mention_norm` (one row per scispaCy-only mention: status, method, variant rule, identifiers for accepted mappings, top-3 fuzzy and embedding candidates with scores and identifiers); `norm_review.csv` (distinct strings by frequency with their best candidates).
+
+**Figures to include.** Distribution of top embedding scores by entity group; the cascade as a funnel (scispaCy-only mentions → inside another type / exact / variant / candidates).
+
+> **[SLOT: normalisation cut-offs (step 2.4b)]** Gold calibration half: definition and size. Chosen acceptance rule (fuzzy, embedding or both) and cut-off(s) per entity group, with the criterion used to choose them (e.g. precision at or above a set level, then maximum recall). Precision and recall of accepted candidates on the calibration half at the chosen cut-off(s). Number of scispaCy-only mentions accepted at the cut-off(s). Policy for the ambiguous keys (DRUG 32, DRUG_CLASS 269, TARGET 565, CONDITION 39) and for spans with several entity types.
+
+## Evaluation
+
+All scores below are computed on the held-out half of the stratified gold group, never on sentences used for calibration.
+
+> **[SLOT: mention detection]** Precision, recall and F1 per entity type, exact and overlapping spans, for dictionary only, scispaCy only (mapped to types), and the combined pipeline. Effect of the false-positive rules (with and without suppression).
+
+> **[SLOT: normalisation]** Accuracy of identifiers for correctly detected mentions, per type and per cascade method (exact, variant, fuzzy, embedding); share of gold mentions annotated NONE and how often the pipeline correctly leaves them unmapped. Effect of including or excluding drug names from outside the Prescribable subset.
+
+> **[SLOT: DDIExtraction 2013]** Drug mention recognition on the DDIExtraction 2013 test sets (DrugBank and MedLine), with the policy for the *group* and *drug_n* entity types.
+
+> **[SLOT: negation, certainty, relations (steps 2.5–2.6)]** Negation and certainty scores on stratified and on stratified plus supplement, reported separately; relation extraction precision, recall and F1 per relation type; interaction-type accuracy against the DDIExtraction 2013 definitions.
+
+## Design decisions across the phase
+
+- **Offsets, not rewritten text.** No step deletes or rewrites label text. Units, mentions and gold annotations all point into the unmodified section strings, so every extracted fact can be shown with the exact passage it came from, which is the evidence Novelty 1 attaches to an edge.
+- **Flag and suppress, never delete.** Highlights, tables and repeated text are flagged at segmentation; false-positive mentions are suppressed with the name of the rule. Every exclusion can be counted, audited and reversed.
+- **Context rules where a term can be genuine.** Flat exclusion is used only for strings that never denote the entity in label text; terms such as "death" and "pregnancy" are judged in their sentence.
+- **Deterministic first, learned second.** Identifiers come from curated vocabularies by exact and rule-based matching; scispaCy is a recall check and SapBERT only proposes candidates. Learned components cannot silently add identifiers before their thresholds are calibrated on gold data.
+- **Vocabulary scope recorded, not assumed.** Drug names from outside the RxNorm Prescribable subset are included for recall but marked, so the graph's drug universe can be stated exactly in either form.
+- **Licensing.** No MedDRA term list is written to disk; reaction dictionaries and their embeddings exist only in memory.
+- **Reproducibility.** Fixed seeds per sampling stage; pinned model revisions and package versions; separate environments where library requirements conflict; the extractor's git commit on every mention row; remote lookups (RxNav, model weights) cached on disk.
+
+## Open questions
+
+- **Gold split.** The calibration and test halves of the stratified group are not yet defined. They should be drawn with a fixed seed, and stratified by section group, before the annotations are examined.
+- **Lookup sheet.** The annotators' lookup sheet was built before drug names from outside the Prescribable subset were added (5,904 drug identifiers). It should be rebuilt before the normalisation pass of annotation, so that a mention such as "indinavir" is not marked NONE only because the sheet lacked it.
+- **Entity type of multi-type spans.** 115,556 spans are found in more than one dictionary, mostly as both CONDITION and REACTION; the section-and-context rule that settles the type belongs to steps 2.5–2.6.
+- **Longer suppressed names.** A longer name that is then suppressed can hide a shorter genuine mention (for example "mycobacterium tuberculosis", suppressed as an organism, hides the condition "tuberculosis"). This happened in only a few sentences, but the matcher could fall back to the next-longest match when a span is suppressed.
+- **Word-order variants.** For some strings the fuzzy token-sort score is 1.0 because only the word order differs ("blurred vision" and "vision blurred"); these could become a deterministic variant rule.
+- **Tables.** Adverse-reaction tables (26,877 rows) are flagged but not yet extracted.
