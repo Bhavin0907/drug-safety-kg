@@ -12,6 +12,7 @@ Phase 3 loads the Phase 1 tables into a Neo4j property graph (Neo4j 2026.11, Ent
 | 3.4 | `faers_evidence.py` | FAERS 2×2 tables, PRR and ROR; `REPORTED_WITH` edges |
 | 3.5 | `confidence.py` (+ `config/confidence.yaml`) | Edge confidence components and their product |
 | 3.6 | `validate.py` | Counts, degree distributions, orphans, provenance completeness, spot checks |
+| 3.7 | `faers_evidence.py`, `term_filter.py` (+ `config/term_filter.yaml`) | FAERS `evidence_status`; data-quality flags on FAERS terms and DrugCentral contraindications (flag, never delete) |
 
 The ontology, with every modelling decision and the date it was approved, is in `docs/kg/ontology.md`.
 
@@ -55,7 +56,7 @@ graph LR
   K -- "INTERACTS_WITH<br/>class level" --- K
 ```
 
-Every relationship carries `edge_id`, `source`, `source_version`, `source_date`, `source_date_basis`, `source_ref`, `evidence_class`, `extraction_method`, the source's own evidence fields, and `w_source`, `evidence_strength`, `evidence_rule`, `recency`, `confidence`, `confidence_params`.
+Every relationship carries `edge_id`, `source`, `source_version`, `source_date`, `source_date_basis`, `source_ref`, `evidence_class`, `extraction_method`, the source's own evidence fields, and `w_source`, `evidence_strength`, `evidence_rule`, `recency`, `confidence`, `confidence_params`. FAERS edges also carry `evidence_status`, `term_flagged`, `term_flags` and `term_flag_detail`; DrugCentral contraindications carry `indication_overlap` (Step 3.7).
 
 **Figures to include.** The ontology diagram above; edges per type and source (bar chart, log scale); degree distributions per node label (log–log); the distribution of edge confidence per source.
 
@@ -140,6 +141,58 @@ Each relationship carries c(e) = w<sub>source</sub> × evidence strength × rece
 3. *High ROR.* Clozapine–agranulocytosis, a well-established signal, has *a* = 2,085 reports among 126,481 clozapine reports, ROR 21.2 (lower bound 20.3), PRR 20.9 and confidence 0.470. The ten pairs with the highest lower ROR bound (*a* ≥ 20) are device, procedure and indication terms rather than adverse reactions: copper with *REPRODUCTIVE COMPLICATION ASSOCIATED WITH DEVICE* (intrauterine devices), valrubicin with *BLADDER INSTILLATION PROCEDURE*, atosiban with *NORMAL LABOUR*, and nitisinone with *SUCCINYLACETONE INCREASED*, its treatment biomarker. This is the familiar confounding of FAERS disproportionality by indication and product type, and it shows that the FAERS vocabulary needs a term filter before signals are ranked.
 4. *Two-hop path through `IN_CLASS`.* From warfarin through *CYP2C9 Substrates* to the *Strong CYP2C9 Inhibitors* and *Strong CYP2C9 Inducers* classes, the graph reaches 17 drugs at a path-confidence product of 0.342 (0.881 × 0.440 × 0.881). Four of them (rifapentine, floxuridine, nicardipine, tolbutamide) have no direct interaction edge with warfarin, which is the case that the class-level design keeps for Phase 4 to score.
 
+### Step 3.7: Evidence status and data-quality flags
+
+**FAERS evidence status.** Half of the FAERS edges have confidence 0, for reasons that differ and that Phase 4 needs to tell apart. Every `REPORTED_WITH` edge now records its `evidence_status`, and the exact-zero table uses the same vocabulary:
+
+| `evidence_status` | Definition | Pairs | Mean confidence |
+|---|---|---|---|
+| significant | PRR and ROR computed, lower 95% bound of the ROR > 1 | 482,806 | 0.282 |
+| not_significant | *a* ≥ 3, lower 95% bound of the ROR ≤ 1 | 296,399 | 0 |
+| too_few_reports | *a* = 1–2 | 208,889 | 0 |
+| not_estimable | *a* ≥ 3 but a cell of the table is empty (in every case *c* = 0: all reports of the term list this drug) | 18 | 0 |
+| exact_zero | *a* = 0 by exact pair search; no edge, kept in `faers_zero_pairs` | 3,493 | (no edge) |
+
+**FAERS term filter.** FAERS preferred terms include many that are not adverse reactions: the drug's own indication, devices, procedures, tests and pregnancy itself. Such terms reach extreme disproportionality because they are reported almost only with the products that involve them (Step 3.6). They are flagged, never deleted, by rules in a version-controlled configuration (`config/term_filter.yaml`, version `term-filter-2026-12-24`). Each flag records the rule that fired; no count, statistic or confidence value is changed.
+
+- *Indication.* The term is one of the same drug's DrugCentral indications (approved, off-label, reduce-risk or symptomatic-treatment). Three matching routes are used and recorded per edge: the condition name equals the term (1,294 matches), the condition's SIDER MedDRA term equals the term (2,434), or the condition's UMLS CUI is one of the reaction's SIDER CUIs (2,247).
+- *Device, procedure, lab-test and pregnancy-process terms.* These are matched by regular-expression rules on the term, each with an exclusion pattern. No MedDRA licence is available, so the SOC hierarchy cannot be used, and the project keeps no standalone MedDRA term list; the rules are therefore patterns, not enumerated terms. Every rule was checked against the full list of terms it matches before use. Three boundaries are deliberate:
+  - Administration-site reactions (catheter-site and implant-site terms) are reactions, not device terms.
+  - Pregnancy complications and outcomes (premature delivery, ectopic pregnancy) and contraceptive failure can be drug effects; only pregnancy, labour, delivery and lactation as states, and exposure during them, are flagged.
+  - The lab-test rule flags only test names, normal or negative results, and false-positive or interference terms. Abnormal results are adverse events under ICH E2A (e.g. *alanine aminotransferase increased*); the literal pattern for them (terms ending in *increased*, *decreased*, *abnormal*, *positive*, *present*, *detected*, *absent*) would add 1,584 terms and 91,360 edges and is reported, not applied.
+
+| Rule | Terms | Edges flagged | … with ROR lower bound > 1 |
+|---|---|---|---|
+| procedure | 396 | 9,110 | 4,526 |
+| device | 189 | 7,923 | 2,467 |
+| pregnancy_process | 39 | 4,327 | 1,928 |
+| indication | drug-specific | 2,550 | 2,201 |
+| lab_test | 111 | 441 | 211 |
+| **Any rule** | | **24,337 (2.5% of 988,112)** | |
+
+Fourteen edges are flagged by two rules (device and procedure 10, lab test and pregnancy 3, indication and pregnancy 1). Of the 20 pairs with the highest ROR (*a* ≥ 3), 5 are flagged: copper with two device terms, valrubicin with *bladder instillation procedure*, atosiban with *normal labour* and pancuronium with *muscle relaxant therapy*. The remaining top 20 holds three different kinds of pair:
+- Genuine rare signals, e.g. chloramphenicol with *grey syndrome neonatal*, pentosan polysulfate with *pigmentary maculopathy*, gadoversetamide with *gadolinium deposition disease*.
+- Indications the exact matching misses, e.g. miglustat with *Niemann-Pick disease*, primaquine with *Plasmodium vivax infection*, and nitisinone with *succinylacetone increased*, a disease biomarker.
+- Clusters of rare terms co-reported with several unrelated drugs, e.g. *amyloid arthropathy* with guanidine at *a* = 56 of 70 reports.
+
+All three groups share a near-empty cell *c*, which makes the ROR point estimate unstable. Ranking such pairs is therefore a question of the disproportionality statistic, not of the term vocabulary (see open questions).
+
+**Contraindications.** The same indication rule applied to DrugCentral `CONTRAINDICATED_IN` edges flags 6 of 19,250 (`indication_overlap`). They are triamcinolone with idiopathic thrombocytopenic purpura, betamethasone with adrenal cortical hypofunction, medroxyprogesterone, norethindrone and progesterone with irregular intermenstrual bleeding, and norethindrone with uterine leiomyoma. These appear to be route- or formulation-specific contraindications, or two label phrases (for example, abnormal versus undiagnosed uterine bleeding) mapped to one concept; this reading has not yet been checked against label text. The rule does not catch the contraindications of metformin that are not in its label (Step 3.6). Those follow a different mechanism, described under the limitations below.
+
+## Known data-quality limitations
+
+1. **Exact-zero FAERS pairs (3,493 pairs; 483 drugs, 1,226 terms).** These drug–reaction pairs (a drug and a SIDER side effect that never co-occur in 21,054,159 reports) have no edge. They are stored with `evidence_status = exact_zero` in `faers_zero_pairs`. Zero reports is weak evidence of absence: it depends on reporting volume, and many of the drugs have few reports. They are therefore neither asserted nor discarded, and Phase 4 decides their use.
+2. **FAERS terms that are not adverse reactions (24,337 flagged edges).** Indications, devices, procedures, tests and pregnancy terms stay in the graph with their flags and full statistics. Two known gaps remain:
+   - Indications that exact matching misses (different granularity, such as *Niemann-Pick disease* against a type-specific indication).
+   - Product-use and medication-error terms (*drug ineffective*, *off label use*, *product quality issue*), which are not covered by any rule.
+3. **Unstable ROR for rare terms.** When almost every report of a term involves the drug (*c* small), the ROR reaches 10<sup>5</sup>–10<sup>7</sup> from a handful of reports. The 18 `not_estimable` edges are the limiting case (*c* = 0).
+4. **DrugCentral contraindications pooled across combination products.** Metformin carries contraindications that belong to its combination partners:
+   - from the thiazolidinediones: macular retinal oedema, malignant tumour of the urinary bladder, fracture of bone, weight gain;
+   - from the sulfonylureas: G6PD deficiency anaemia, haemolytic anaemia, hepatic porphyria.
+
+   Conversely, metformin's own contraindications appear under all seven of pioglitazone, rosiglitazone, glyburide, glipizide, sitagliptin, repaglinide and saxagliptin: lactic acidosis, radiography with iodinated contrast, and cobalamin deficiency. The pattern is consistent with contraindications from combination-product labels being attributed to every ingredient. The edges are kept as DrugCentral asserts them; a combination-product check and Phase 2 label edges are the planned remedies. Six further contraindications overlap the same drug's indications (Step 3.7).
+5. **SIDER recency.** All SIDER edges sit on the recency floor (0.5), with a source date that is a file-timestamp proxy (Step 3.5).
+
 ## Design decisions across the phase
 
 - **Shared nodes, separate edges.** Nodes are identities and are shared across sources; relationships are assertions and are never shared. Conditions are joined across DrugCentral and SIDER by UMLS CUI, and drugs by RxCUI, while each source's edges stay distinct (Novelty 1).
@@ -150,8 +203,9 @@ Each relationship carries c(e) = w<sub>source</sub> × evidence strength × rece
 
 ## Open questions for later phases
 
-- **Phase 4: FAERS term filter.** The strongest disproportionality scores belong to device, procedure, indication and product-issue terms. A list of MedDRA terms to exclude or down-weight (built from the terms on the graph, not written out as a standalone list) is needed before FAERS edges are ranked or combined.
-- **Phase 4: zero-confidence FAERS edges.** Half of the FAERS edges (505,306) have confidence 0 under the provisional evidence rule and would contribute nothing to noisy-OR combination. Whether non-signals should be weak negative evidence, together with the 3,493 exact-zero pairs, is a Phase 4 decision.
+- **Phase 4: use of the term flags.** Whether flagged FAERS edges are excluded, down-weighted or kept per rule, and whether product-use and medication-error terms need a rule of their own.
+- **Phase 4: disproportionality statistic.** The ROR point estimate is unstable for rare terms (limitation 3). A shrinkage estimate (e.g. a Bayesian information component or empirical-Bayes geometric mean) or a minimum on the reaction's total reports would make rankings more robust.
+- **Phase 4: non-significant and zero evidence.** 505,306 FAERS edges have confidence 0, now separated by `evidence_status` (296,399 not significant, 208,889 too few reports, 18 not estimable), plus 3,493 exact zeros without edges. Whether any of these should act as weak negative evidence in noisy-OR combination is a Phase 4 decision.
 - **Phase 4: calibration.** All confidence parameters, including the neutral evidence strength of rule-less types and the SIDER recency floor (every SIDER edge is on it), are provisional.
-- **DrugCentral contraindication lists** include concepts that are not label contraindications (metformin example above); FDA label edges from Phase 2 will allow these to be checked against the label text.
+- **DrugCentral contraindications** are pooled across combination products (limitation 4). RxNorm's multi-ingredient products could identify the affected ingredient pairs; FDA label edges from Phase 2 will allow each contraindication to be checked against the single-ingredient label.
 - **Phase 2 integration.** Label-derived `CAUSES`, `CONTRAINDICATED_IN` and `INTERACTS_WITH` edges will be added with `source = FDA label` and sentence-level provenance; they need only Drug, Reaction and Condition keys that already exist in the graph.
