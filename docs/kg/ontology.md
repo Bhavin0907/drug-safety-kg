@@ -1,6 +1,6 @@
 # Knowledge graph ontology (Phase 3)
 
-*Draft 2026-12-24. Items marked **PROPOSED** wait for a decision before loading. Constraints are created by `src/kg/schema.py`. Counts quoted here come from the Phase 1 tables.*
+*2026-12-24. Decisions below were approved before loading. Constraints are created by `src/kg/schema.py`. Counts quoted here come from the Phase 1 tables.*
 
 ## Principles
 
@@ -21,7 +21,7 @@
 
 ## Relationships
 
-Common properties on every relationship: `edge_id`, `source`, `source_version`, `source_date`, `source_ref`, `evidence_strength` (tier name), `extraction_method` (`curated`, `count_query`, later `text_mined`). Confidence components are added in 3.5.
+Common properties on every relationship: `edge_id`, `source`, `source_version`, `source_date` (Neo4j date), `source_date_basis`, `source_ref`, `evidence_class` (CLAUDE.md ranking: `regulatory_label`, `curated`, `disproportionality_signal`, `text_mined`), `extraction_method` (`curated`, `count_query`, later `text_mined`). Step 3.5 adds `w_source`, `evidence_strength`, `recency` and `confidence`.
 
 | Type | Pattern | Source (now) | Source evidence fields |
 |---|---|---|---|
@@ -43,6 +43,13 @@ DrugCentral's `ddi` table links drug *classes*. 5,741 of its 7,466 rows link two
 - **Single-drug classes become ingredient edges** (`level = ingredient`, `derived_from = single_drug_class`), since the class *is* the drug.
 - **Group classes are not expanded.** A query reaches them through `(Drug)-[:IN_CLASS]->(:DrugClass)-[:INTERACTS_WITH]-(:DrugClass)<-[:IN_CLASS]-(Drug)`. That is a two-hop path whose confidence Phase 4 can propagate (Novelty 2), instead of thousands of materialised pairs that would look like direct evidence.
 
-## PROPOSED decisions (need confirmation before loading)
+## Decisions (approved 2026-12-24)
 
-See the questions in the Phase 3 conversation; this section is updated with the answers.
+1. **Interactions.** One `INTERACTS_WITH` edge per (drug pair, DrugCentral `ddi` row): 3,641 pairs come from more than one row and 2,418 of those rows disagree on risk level, so no row is folded into another. Drug–drug edges are stored from the lower to the higher RxCUI and are always queried undirected.
+2. **Forms.** SIDER compounds and DrugCentral structures that map to one RxNorm ingredient form one `Drug` node; edges keep their `stitch_ids` / `struct_id(s)`, and `drug_forms` lists every form. Within one source, duplicate rows of the same fact become one edge carrying all row ids: SIDER side effects per (drug, PT); DrugCentral indications per (drug, concept, relationship). Targets stay one edge per activity record. Different RxNorm ingredients that are salt, ester or parent of each other are **not** merged (9 pairs, e.g. isosorbide / isosorbide dinitrate). The 17 RxNorm split pairs are merged, keeping both RxCUIs.
+3. **SIDER frequencies.** All frequency rows are kept on the `CAUSES` edge as parallel lists, placebo-arm rows in separate `placebo_freq_*` lists; no summary frequency is stored.
+4. **Conditions.** Keyed by UMLS CUI when the source gives one, so DrugCentral and SIDER share condition nodes while their edges stay separate. SIDER `NLP_precondition` rows are not loaded as `INDICATED_FOR`.
+5. **Classes.** FDA EPC, MoA, PE, CS, EXT; MeSH PA; DrugCentral DDI classes. ChEBI roles and FDA Chemical/Ingredient entries are not loaded.
+6. **FAERS.** Minimum 3 reports for PRR and ROR (and their 95% intervals); edges for every pair with at least one report carry the raw 2×2 counts. The 3,493 exact-zero pairs get no edge and are written to a table (`faers_zero_pairs`) for Phase 4.
+7. **SIDER `source_date` = 2015-10-21**, the timestamp of the SIDER 4.1 files, used as a proxy for the release date (no release date is stated in the data); recorded on every SIDER edge as `source_date_basis`.
+8. **Confidence parameters** are read from `config/confidence.yaml` and are provisional until Phase 4.
