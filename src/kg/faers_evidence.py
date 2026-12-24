@@ -13,6 +13,14 @@ variants merged):
 PRR and ROR are computed only when a >= MIN_REPORTS (3, the Evans et al. 2001 minimum) and b, c, d > 0;
 otherwise they are null and the edge says why (stats_status). Nothing is imputed.
 
+evidence_status names the evidence state of every pair (the last four all get evidence strength 0 in 3.5):
+  significant       PRR/ROR computed and the lower 95% bound of the ROR > 1
+  not_significant   computed, enough reports, lower bound of the ROR <= 1
+  too_few_reports   1 <= a < MIN_REPORTS
+  not_estimable     a >= MIN_REPORTS but a cell of the table is empty (in this release always c = 0:
+                    every report of the term lists this drug), so the ROR is undefined
+  exact_zero        a = 0 (exact pair search): no edge; the value appears only in faers_zero_pairs
+
 Routes never mix: each drug's a and n_drug come from one query route (identifiers, or the FAERS
 active-substance name for drugs without identifier matches); the script stops if a drug's pairs and
 its total disagree on the route. n_reaction and n_total count all reports and do not depend on how the
@@ -65,6 +73,11 @@ def stats(df: pd.DataFrame) -> pd.DataFrame:
         out[name] = np.where(ok, v, np.nan)
     out["stats_status"] = np.select([a < MIN_REPORTS, ~ok], ["below_min_reports", "zero_cell"], "computed")
     out["min_reports"] = MIN_REPORTS
+    lo = out.ror_ci_low
+    out["evidence_status"] = np.select(
+        [a < MIN_REPORTS, ~ok, lo > 1], ["too_few_reports", "not_estimable", "significant"], "not_significant")
+    out["empty_cells"] = [",".join(n for n, v in zip("bcd", t) if v <= 0) or None
+                          for t in zip(b, c, d)]
     return out
 
 
@@ -112,9 +125,9 @@ def main() -> None:
     if len(viol):
         raise SystemExit("inconsistent counts; see log")
 
-    zero = x[x.a == 0]
+    zero = x[x.a == 0].assign(evidence_status="exact_zero")
     zero[["rxcui", "ingredient_rxcui", "pt_name", "pt_key", "n_drug", "n_reaction", "n_total", "drug_route",
-          "query_route", "pair_method", "source", "source_date"]].to_parquet(KG / "faers_zero_pairs.parquet", index=False)
+          "query_route", "pair_method", "source", "source_date", "evidence_status"]].to_parquet(KG / "faers_zero_pairs.parquet", index=False)
     log.info("exact-zero pairs written to faers_zero_pairs (no edge): %d (%d drugs, %d terms)", len(zero),
              zero.rxcui.nunique(), zero.pt_key.nunique())
     e = stats(x[x.a >= 1].copy())
@@ -125,6 +138,8 @@ def main() -> None:
     log.info("computed pairs: PRR median %.2f; ROR median %.2f; ROR lower 95%% bound > 1: %d (%.1f%%); PRR >= 2 with "
              "a >= 3 (Evans criterion, without chi-square): %d", comp.prr.median(), comp.ror.median(),
              int((comp.ror_ci_low > 1).sum()), 100 * (comp.ror_ci_low > 1).mean(), int((comp.prr >= 2).sum()))
+    log.info("evidence_status: %s; empty cells among not_estimable: %s", e.evidence_status.value_counts().to_dict(),
+             e[e.evidence_status == "not_estimable"].empty_cells.value_counts().to_dict())
     log.info("by drug route: %s", e.groupby("drug_route").stats_status.value_counts().unstack(fill_value=0).to_dict("index"))
 
     reac = (e.groupby("pt_key").agg(faers_pt_name=("pt_name", "first")).reset_index()
@@ -140,7 +155,7 @@ def main() -> None:
     edges = edges[["_a", "_b", "edge_id", "source", "source_version", "source_date", "source_date_basis",
                    "evidence_class", "extraction_method", "source_ref", "a", "b", "c", "d", "n_drug", "n_reaction",
                    "n_total", "prr", "prr_ci_low", "prr_ci_high", "ror", "ror_ci_low", "ror_ci_high", "stats_status",
-                   "min_reports", "drug_route", "query_route", "pair_method", "pt_truncated", "cover_fraction_lower",
+                   "min_reports", "evidence_status", "empty_cells", "drug_route", "query_route", "pair_method", "pt_truncated", "cover_fraction_lower",
                    "cover_method", "pt_spellings", "n_reports_by_spelling", "faers_latest_quarter"]]
     with driver() as d, d.session() as s:
         write(s, REACTION_Q, reac, log, "Reaction nodes (FAERS)")

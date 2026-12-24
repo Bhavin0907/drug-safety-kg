@@ -68,6 +68,6 @@ def write(session, query: str, df: pd.DataFrame, log, what: str, batch: int = BA
 def delete_edges(session, rel: str, source: str, log) -> None:
     """Remove one source's relationships of one type, so a re-run replaces exactly what it loaded."""
     q = (f"MATCH ()-[r:{rel}]->() WHERE r.source = $source "
-         "CALL { WITH r DELETE r } IN TRANSACTIONS OF 10000 ROWS")
+         "CALL (r) { DELETE r } IN TRANSACTIONS OF 10000 ROWS")
     session.run(q, source=source).consume()
     log.info("  removed earlier %s edges from %s (if any)", rel, source)

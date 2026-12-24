@@ -79,6 +79,14 @@ def main() -> None:
         log.info("edges total %d; edges missing edge_id, source, source_date, source_version or confidence: %d",
                  out["edges_total"], out["missing_provenance"])
 
+        out["faers_evidence_status"] = s.run(
+            "MATCH ()-[e:REPORTED_WITH]->() RETURN e.evidence_status AS status, count(*) AS n, "
+            "sum(CASE WHEN e.term_flagged THEN 1 ELSE 0 END) AS term_flagged, "
+            "sum(CASE WHEN e.term_flagged IS NULL THEN 1 ELSE 0 END) AS filter_not_run, "
+            "round(avg(e.confidence), 3) AS mean_confidence ORDER BY n DESC").data()
+        for r in out["faers_evidence_status"]:
+            log.info("FAERS evidence_status %s", r)
+
         out["degree"], out["orphans"] = {}, {}
         for i, l in enumerate(LABELS, 1):
             deg = s.run(f"MATCH (n:{l}) RETURN COUNT {{ (n)--() }} AS k, coalesce(n.name, n.pt_name) AS name").data()
