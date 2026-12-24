@@ -8,6 +8,11 @@ Rules (config/term_filter.yaml, version-tagged):
   lab_test,
   pregnancy_process
 
+Contraindications: the indication rule is also applied to DrugCentral CONTRAINDICATED_IN edges. An edge
+whose condition is also an indication of the same drug (same Condition node, or the same name) gets
+indication_overlap = true and indication_overlap_detail (condition_id:tier:route); every other
+DrugCentral contraindication gets indication_overlap = false.
+
 Every REPORTED_WITH edge gets term_flagged (bool), term_flags (rule names), term_flag_detail and
 term_filter_version; Reaction nodes get term_categories. Counts, statistics and confidence are not
 touched. Re-running resets these properties on every FAERS edge first.
@@ -48,6 +53,17 @@ RESET_NODES_Q = "MATCH (r:Reaction) REMOVE r.term_categories"
 NODE_Q = "UNWIND $rows AS r MATCH (n:Reaction {pt_key: r.pt_key}) SET n.term_categories = r.cats"
 EDGE_Q = ("UNWIND $rows AS r MATCH ()-[e:REPORTED_WITH {edge_id: r.edge_id}]->() "
           "SET e.term_flagged = true, e.term_flags = r.flags, e.term_flag_detail = r.detail")
+CONTRA_Q = """
+MATCH (d:Drug)-[x:CONTRAINDICATED_IN {source: 'DrugCentral'}]->(c:Condition)
+MATCH (d)-[i:INDICATED_FOR {source: 'DrugCentral'}]->(c2:Condition)
+WHERE c2 = c OR toLower(c2.name) = toLower(c.name)
+RETURN x.edge_id AS edge_id, d.name AS drug, c.name AS condition,
+       c2.condition_id + ':' + i.evidence_tier + ':' + CASE WHEN c2 = c THEN 'same_condition' ELSE 'name' END AS detail
+"""
+CONTRA_RESET_Q = ("MATCH ()-[x:CONTRAINDICATED_IN {source: 'DrugCentral'}]->() SET x.indication_overlap = false, "
+                  "x.indication_overlap_detail = [], x.term_filter_version = $v")
+CONTRA_EDGE_Q = ("UNWIND $rows AS r MATCH ()-[x:CONTRAINDICATED_IN {edge_id: r.edge_id}]->() "
+                 "SET x.indication_overlap = true, x.indication_overlap_detail = r.detail")
 TOP_Q = """
 MATCH (d:Drug)-[e:REPORTED_WITH {stats_status: 'computed'}]->(r:Reaction)
 WHERE $all OR NOT e.term_flagged
@@ -120,6 +136,12 @@ def main() -> None:
         combos = {"+".join(r["f"]): r["n"] for r in s.run(
             "MATCH ()-[e:REPORTED_WITH]->() WHERE size(e.term_flags) > 1 RETURN e.term_flags AS f, count(*) AS n "
             "ORDER BY n DESC")}
+        co = pd.DataFrame([dict(r) for r in s.run(CONTRA_Q)], columns=["edge_id", "drug", "condition", "detail"])
+        s.run(CONTRA_RESET_Q, v=v).consume()
+        cg = co.groupby("edge_id").agg(detail=("detail", lambda x: sorted(set(x)))).reset_index()
+        write(s, CONTRA_EDGE_Q, cg, log, "CONTRAINDICATED_IN indication_overlap")
+        contra = s.run("MATCH ()-[x:CONTRAINDICATED_IN {source: 'DrugCentral'}]->() RETURN count(x) AS n, "
+                       "sum(CASE WHEN x.indication_overlap THEN 1 ELSE 0 END) AS f").single()
         top_before = [dict(r) for r in s.run(TOP_Q, all=True)]
         top_after = [dict(r) for r in s.run(TOP_Q, all=False)]
 
@@ -141,6 +163,12 @@ def main() -> None:
         for i, r in enumerate(top, 1):
             log.info("  %2d. %s | %s | a=%d n_reaction=%d ROR=%.1f lower=%.1f %s", i, r["drug"], r["reaction"],
                      r["a"], r["n_reaction"], r["ror"], r["ror_ci_low"], r["flags"] or "")
+    log.info("DrugCentral CONTRAINDICATED_IN edges %d; indication_overlap %d (%d drugs)", contra["n"], contra["f"],
+             co.drug.nunique())
+    for r in co.drop_duplicates().itertuples():
+        log.info("  %s | %s | %s", r.drug, r.condition, r.detail)
+    report.update(contraindication={"edges": contra["n"], "indication_overlap": contra["f"],
+                                    "rows": co.drop_duplicates().to_dict("records")})
     report.update(edges=total["n"], flagged=total["f"], per_rule=per, terms_per_rule=dict(term_counts),
                   multi_rule=combos, broad_lab_result_not_applied={"terms": len(bl), "edges": int(bl.edges.sum())},
                   top20_before=top_before, top20_after=top_after)

@@ -58,3 +58,10 @@ categories:
 
 # Logged only (counts), never written to the graph: the literal reading of "lab-test terms".
 broad_lab_result: '\b(INCREASED|DECREASED|ABNORMAL|POSITIVE|PRESENT|DETECTED|ABSENT)$'
+
+contraindication:
+  # The same indication rule applied to DrugCentral CONTRAINDICATED_IN edges: a contraindication that is
+  # also one of the same drug's DrugCentral indications (same Condition node, or same name case-folded)
+  # is flagged indication_overlap. Flag only; the edge and its confidence are unchanged.
+  source: DrugCentral
+  routes: [same_condition, name]
