@@ -11,7 +11,7 @@ Phase 2 turns the FDA label text collected in Phase 1 into located, typed and no
 | 2.1 | `src/extract/label_sentences.py` | Label sections cut into headings, sentences and tables with exact character offsets |
 | (gold) | `src/extract/gold_sample.py`, `src/extract/annotation_lookup.py` | Gold sample draw, Label Studio tasks, identifier lookup sheet for annotators |
 | 2.2 | `src/extract/dictionaries.py` | Extraction dictionaries for drugs, drug classes, targets, conditions and reactions |
-| 2.3 | `src/extract/ner_spans.py`, `src/extract/mentions.py` | scispaCy pass; dictionary longest-match detection; agreement; false-positive rules |
+| 2.3 | `src/extract/ner_spans.py`, `src/extract/mentions.py`, `src/extract/recovery.py` | scispaCy pass; dictionary longest-match detection; agreement; false-positive rules; ablation of the non-prescribable drug names |
 | 2.4a | `src/extract/normalise.py` | Normalisation cascade for mentions found only by scispaCy (exact, variant, fuzzy, SapBERT) |
 
 **Environments.** scispaCy 0.6.2 requires numpy below 2.0, while the pipeline's pandas 3.1.2 requires numpy 2.0.2 or later, so the recogniser runs in a separate environment (`.venv-ner`, pinned in `requirements-ner.txt`: spaCy 3.7.5, scispaCy 0.6.2, model `en_ner_bc5cdr_md` 0.5.4 with its archive checksum) and exchanges data with the pipeline only through a Parquet file. The embedding model runs in the main environment on CPU (torch 2.16.0, sentence-transformers 6.3.0; pinned in `requirements.txt`). Label Studio 1.23.2 has its own environment (`requirements-annotation.txt`).
@@ -150,6 +150,18 @@ Of the drug keys from the Prescribable lookup and the labels, 15,854 come from R
 
 In total 15,724 of 461,652 mention rows are suppressed. Several of the DRUG rules (placebo, lead, the endogenous substances, organisms and acronyms) became necessary only after the drug names from outside the Prescribable subset were added, and were written after inspecting the matches those names produced. After the rules, 2,285 DRUG mentions (270 distinct strings) are matched only through names outside the Prescribable subset, 1,791 of them also found by scispaCy; the most frequent are saquinavir (140), indinavir (130), grapefruit juice (97), paclitaxel protein-bound (92), tenofovir (61), gold (61), guanethidine (54) and tyramine (52).
 
+**What the non-prescribable names add (ablation, `logs/recovery.log`).** To measure their contribution, the dictionary pass is run twice over the same units with the same matcher and rules: with the full drug dictionary, and without the entries outside the Prescribable subset. Because those entries only fill gaps, removing them leaves every other dictionary unchanged, and the run with them reproduces the dictionary rows of `label_mentions` exactly (392,196 unsuppressed rows), which the script checks.
+
+| | All units | Clean sentences |
+|---|---|---|
+| DRUG spans identified only through non-prescribable names | 2,285 (270 strings) | 1,731 (255 strings) |
+| … covering text no dictionary span covered without them | 2,066 | 1,556 |
+| … of which scispaCy had found as a CHEMICAL span with no dictionary match | 1,584 | 1,214 |
+| … replacing or extending a shorter match ("grapefruit" → "grapefruit juice") | 219 | 175 |
+| Spans lost (a longer non-prescribable name, then suppressed, hides a shorter match) | 11 (CONDITION 5, REACTION 5, DRUG_CLASS 1) | 9 |
+
+Of the 17,370 scispaCy CHEMICAL spans with no compatible dictionary match in the run without these names, 1,579 are covered by a recovered span. The lost spans are "tuberculosis" (6, hidden by the suppressed organism name "mycobacterium tuberculosis"), "influenza" (4) and "alkaloids" (1). Per-string counts are in `recovery_nonprescribable.csv`.
+
 **Counts (from `logs/mentions.log`).** After suppression, 445,928 rows remain: 311,832 found by both passes, 80,364 by the dictionaries only and 53,732 by scispaCy only. Dictionary mentions by type, over all units and over "clean" sentences (outside highlights, tables and repeats):
 
 | Type | Mentions (all units) | Clean sentences | Distinct strings | Identifiers | Mentions with several identifiers | Most frequent strings |
@@ -175,7 +187,7 @@ The dictionary produces 278,678 distinct spans, of which 115,556 are found in mo
 
 The two passes are complementary rather than redundant. The dictionaries find drug classes, targets and gene symbols that scispaCy's CHEMICAL type covers poorly, and reaction terms that are not disease names ("QT prolongation", "INR increased"); scispaCy finds paraphrases and inflected forms the dictionaries lack. The most frequent scispaCy-only strings show three groups: inflections and synonyms of known terms (seizures, convulsions, confusion, weight gain, stroke, blurred vision), abbreviations (CDAD, DRESS, MDD, NMS, MPA, MMF), and recogniser errors ("1-800-FDA-1088", "be", "discontinue").
 
-**Outputs.** `ner_spans` (scispaCy spans with model and library versions), `label_mentions` (one row per mention and type, with provenance, flags and rule), `ner_only_review.csv` (scispaCy-only strings by frequency with an example each).
+**Outputs.** `ner_spans` (scispaCy spans with model and library versions), `label_mentions` (one row per mention and type, with provenance, flags and rule), `ner_only_review.csv` (scispaCy-only strings by frequency with an example each), `recovery_nonprescribable.csv` (ablation, per string).
 
 **Figures to include.** Dictionary and scispaCy overlap per entity group (Venn or bar); mentions per section and type (heat map); the false-positive rule table above.
 
@@ -234,7 +246,7 @@ All extraction scores below are computed on the test half of the stratified gold
 ## Open questions
 
 - **Entity type of multi-type spans.** 115,556 spans are found in more than one dictionary, mostly as both CONDITION and REACTION; the section-and-context rule that settles the type belongs to steps 2.5–2.6.
-- **Longer suppressed names.** A longer name that is then suppressed can hide a shorter genuine mention (for example "mycobacterium tuberculosis", suppressed as an organism, hides the condition "tuberculosis"). This happened in only a few sentences, but the matcher could fall back to the next-longest match when a span is suppressed.
+- **Longer suppressed names.** A longer name that is then suppressed can hide a shorter genuine mention (11 spans, e.g. "mycobacterium tuberculosis", suppressed as an organism, hides the condition "tuberculosis"). The matcher could fall back to the next-longest match when a span is suppressed.
 - **Word-order variants.** For some strings the fuzzy token-sort score is 1.0 because only the word order differs ("blurred vision" and "vision blurred"); these could become a deterministic variant rule.
 - **Size of the test half.** The test half holds 75 sentences, 9 of them containing a negation-list word, so test-half negation estimates will rest mainly on the supplement. Confidence intervals should be reported with every test-half score.
 - **Tables.** Adverse-reaction tables (26,877 rows) are flagged but not yet extracted.
