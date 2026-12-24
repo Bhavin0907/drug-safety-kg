@@ -37,7 +37,7 @@ Common properties on every relationship: `edge_id`, `source`, `source_version`, 
 
 ## Class-level interactions (decided, step 3.3)
 
-DrugCentral's `ddi` table links drug *classes*. 5,741 of its 7,466 rows link two classes that each contain one DrugCentral structure (a class named after a single drug, e.g. *clozapine* – *fluvoxamine*); 123 rows involve a group class (e.g. *CYP3A4 Substrates*, 157 structures). Expanding every row to matched ingredient pairs gives 20,825 (pair, row) combinations over 16,188 distinct pairs.
+DrugCentral's `ddi` table links drug *classes*. 7,338 of its 7,466 rows link two classes that each contain one DrugCentral structure (a class named after a single drug, e.g. *clozapine* – *fluvoxamine*), and 5,741 of those have both drugs in the universe; the other 128 rows involve a group class (e.g. *CYP3A4 Substrates*, 157 structures) or a class with no listed structure (counts from the Step 3.3 load). Expanding every row to matched ingredient pairs gives 20,825 (pair, row) combinations over 16,188 distinct pairs.
 
 - **Every row is kept as a class-level edge** between `DrugClass` nodes (`level = class`): this is what DrugCentral asserts.
 - **Single-drug classes become ingredient edges** (`level = ingredient`, `derived_from = single_drug_class`), since the class *is* the drug.
