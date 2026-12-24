@@ -2,6 +2,8 @@
 
 *Version 0.2, draft pending review (2026-12-23). Later changes are added with their date (§10).*
 
+*2026-12-24: the lookup sheet now includes drug names outside RxNorm's Prescribable subset (withdrawn and non-US drugs such as indinavir, saquinavir, Coumadin), marked outside_prescribable (§7).*
+
 *Changes since v0.1: worked examples separating advice from negated findings (§6.1); "no dose adjustment is needed" is affirmed, not_significant (§6.1); the sample and its negation supplement (§9); annotating in Label Studio, including the attribute_conflict flag (§11).*
 
 ## 1. Purpose
@@ -198,7 +200,7 @@ If a relation holds only for a group named in the sentence ("increased risk of b
 
 After mentions and relations are complete, assign each mention an identifier. Drugs, classes, targets and conditions are in the lookup sheet (`data/processed/annotation/lookup_sheet.csv`); reaction terms are found with the search command (`python -m src.extract.annotation_lookup search REACTION "<words>"`), because the project does not write out a list of MedDRA terms. Write identifiers in these forms: `rxcui:11289`, `dc_class:FDA:<code>` or `dc_ddiclass:<id>`, `dc_target:<id>`, `dc_concept:<id>`, `pt:<term>`, or `NONE`.
 
-- DRUG: the RxNorm ingredient (RxCUI).
+- DRUG: the RxNorm ingredient (RxCUI). The sheet also lists withdrawn and non-US drugs that are outside RxNorm's Prescribable subset (column *outside_prescribable* = True, e.g. indinavir, Coumadin → warfarin). Use them exactly like any other drug; do not write NONE for a real drug because it is old or not sold in the US.
 - DRUG_CLASS and TARGET: the DrugCentral class or target.
 - REACTION: the MedDRA preferred term, from the terms that occur in FAERS and SIDER.
 - CONDITION: the DrugCentral concept, falling back to a preferred term.

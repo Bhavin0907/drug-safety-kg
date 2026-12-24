@@ -48,7 +48,7 @@ The normalisation pass (*norm_id*) comes after all sentences have mentions and r
 
 ## 5. Looking up identifiers (second pass)
 
-- Drugs, classes, targets, conditions: open `data/processed/annotation/lookup_sheet.csv` in Excel, filter the **type** column and search the **name** column. Copy the **norm_id** value, e.g. `rxcui:11289`.
+- Drugs, classes, targets, conditions: open `data/processed/annotation/lookup_sheet.csv` in Excel, filter the **type** column and search the **name** column. Copy the **norm_id** value, e.g. `rxcui:11289`. Rows with **outside_prescribable** = True are withdrawn or non-US drugs (indinavir, Coumadin); they are valid identifiers.
 - Reactions (and conditions that fall back to a reaction term) are searched from the pipeline environment:
 
   ```powershell

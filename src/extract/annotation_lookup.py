@@ -3,7 +3,10 @@
 Two uses:
   python -m src.extract.annotation_lookup build
       writes data/processed/annotation/lookup_sheet.csv: one row per (type, norm_id, name) for
-      DRUG (RxNorm ingredients and their names, brand names and salts), DRUG_CLASS (DrugCentral
+      DRUG (RxNorm ingredients and their names, brand names and salts, including the names
+      outside the Prescribable subset from the step 2.2 dictionary, marked
+      outside_prescribable = True: withdrawn and non-US drugs such as indinavir or Coumadin),
+      DRUG_CLASS (DrugCentral
       pharmacologic classes and DDI classes), TARGET (DrugCentral targets and gene symbols) and
       CONDITION (DrugCentral indication/contraindication concepts). Open it in Excel and filter.
   python -m src.extract.annotation_lookup search REACTION "liver enzymes increased"
@@ -27,6 +30,7 @@ Identifier formats written into norm_id:
 from __future__ import annotations
 
 import sys
+from functools import lru_cache
 
 import pandas as pd
 from rapidfuzz import fuzz, process
@@ -35,7 +39,8 @@ from src.ingest.common import PROCESSED, get_logger, start_logging
 
 log = get_logger("annotation_lookup")
 OUT = PROCESSED / "annotation"
-COLS = ["type", "norm_id", "preferred_name", "name", "detail"]
+COLS = ["type", "norm_id", "preferred_name", "name", "detail", "outside_prescribable"]
+CHECK = ["indinavir", "saquinavir", "Coumadin"]  # names labels use that the Prescribable subset lacks
 
 
 def drugs() -> pd.DataFrame:
@@ -47,7 +52,18 @@ def drugs() -> pd.DataFrame:
     b = pd.DataFrame({"norm_id": "rxcui:" + names.ingredient_rxcui.astype(str),
                       "preferred_name": names.ingredient_name, "name": names.name_raw,
                       "detail": "RxNorm " + names.source_tty.astype(str)})
-    return pd.concat([a, b]).assign(type="DRUG")
+    # names outside the Prescribable subset (step 2.2 dictionary, precedence applied), single ingredient only,
+    # like the Prescribable names above; combinations have no single identifier
+    d = pd.read_parquet(PROCESSED / "dict_drugs.parquet")
+    d = d[d.outside_prescribable]
+    multi = d.norm_ids.map(len) > 1
+    log.info("drug names outside the Prescribable subset: %d single-ingredient kept, %d combinations left out",
+             int((~multi).sum()), int(multi.sum()))
+    d = d[~multi]
+    c = pd.DataFrame({"norm_id": d.norm_ids.str[0], "preferred_name": d.norm_name, "name": d.surface,
+                      "detail": "RxNorm " + d.sources.map(lambda v: "+".join(x.split(":")[1] for x in v))
+                      + ", outside Prescribable subset", "outside_prescribable": True})
+    return pd.concat([a.assign(outside_prescribable=False), b.assign(outside_prescribable=False), c]).assign(type="DRUG")
 
 
 def classes() -> pd.DataFrame:
@@ -60,7 +76,7 @@ def classes() -> pd.DataFrame:
     b = pd.DataFrame({"norm_id": "dc_ddiclass:" + dc.drug_class_id.astype(str),
                       "preferred_name": dc.class_name, "name": dc.class_name,
                       "detail": "DrugCentral DDI class (" + dc.class_source.astype(str) + ")"})
-    return pd.concat([a, b]).assign(type="DRUG_CLASS")
+    return pd.concat([a, b]).assign(type="DRUG_CLASS", outside_prescribable=False)
 
 
 def targets() -> pd.DataFrame:
@@ -73,7 +89,7 @@ def targets() -> pd.DataFrame:
     b = pd.DataFrame({"norm_id": "dc_target:" + g.target_id.astype(str),
                       "preferred_name": g.target_name, "name": g.gene,
                       "detail": "gene; " + g.target_class.fillna("") + " " + g.organism.fillna("")})
-    return pd.concat([a, b]).assign(type="TARGET")
+    return pd.concat([a, b]).assign(type="TARGET", outside_prescribable=False)
 
 
 def conditions() -> pd.DataFrame:
@@ -85,7 +101,7 @@ def conditions() -> pd.DataFrame:
     b = pd.DataFrame({"norm_id": "dc_concept:" + s.concept_id.astype(str),
                       "preferred_name": s.concept_name, "name": s.snomed_full_name,
                       "detail": "SNOMED name"})
-    return pd.concat([a, b]).assign(type="CONDITION")
+    return pd.concat([a, b]).assign(type="CONDITION", outside_prescribable=False)
 
 
 def reactions() -> pd.DataFrame:
@@ -100,6 +116,7 @@ def reactions() -> pd.DataFrame:
                          "preferred_name": terms, "name": terms, "detail": "FAERS/SIDER term"})
 
 
+@lru_cache(maxsize=1)
 def sheet() -> pd.DataFrame:
     df = pd.concat([drugs(), classes(), targets(), conditions()])[COLS]
     df = df[df.name.notna() & (df.name.astype(str).str.strip() != "")]
@@ -115,6 +132,13 @@ def build() -> None:
     df.to_csv(OUT / "lookup_sheet.csv", index=False, encoding="utf-8-sig")
     log.info("lookup sheet rows by type: %s", df.type.value_counts().to_dict())
     log.info("distinct identifiers by type: %s", df.groupby("type").norm_id.nunique().to_dict())
+    dr = df[df.type == "DRUG"]
+    op = dr[dr.outside_prescribable]
+    log.info("DRUG rows outside the Prescribable subset: %d (%d identifiers, %d of them not among the Prescribable "
+             "identifiers)", len(op), op.norm_id.nunique(), len(set(op.norm_id) - set(dr[~dr.outside_prescribable].norm_id)))
+    for n in CHECK:
+        hit = search("DRUG", n, k=1)
+        log.info("check %r -> %s", n, hit[["norm_id", "preferred_name", "name", "how"]].to_dict("records"))
     log.info("wrote %s", OUT / "lookup_sheet.csv")
 
 
@@ -138,7 +162,7 @@ def search(kind: str, phrase: str, k: int = 10) -> pd.DataFrame:
     fuzzy = df.iloc[[h[2] for h in hits]].assign(score=[round(h[1]) for h in hits], how="fuzzy")
     exact = df[(names == phrase.lower()).values].assign(score=100, how="exact")
     rows = pd.concat([exact, contains.head(k), fuzzy]).drop_duplicates("norm_id").head(k)
-    return rows[["norm_id", "preferred_name", "name", "how", "score", "detail"]]
+    return rows[["norm_id", "preferred_name", "name", "how", "score", "detail", "outside_prescribable"]]
 
 
 if __name__ == "__main__":
