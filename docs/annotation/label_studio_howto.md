@@ -27,16 +27,14 @@ The first time, click **Sign up** and create an account. It exists only on your 
 
 1. **Create Project**. Name it `Phase 2 gold`.
 2. **Labeling Setup** tab → **Custom template** → **Code**. Delete what is there, paste the whole of `docs/annotation/label_studio_config.xml`, and click **Save**.
-3. **Data Import** tab → upload the tasks file:
-   - first annotator: `data/processed/annotation/ls_tasks_all.json` (210 sentences);
-   - second annotator: `ls_tasks_shared.json` (50 sentences), only.
-4. **Settings → Annotation**: make sure **Use predictions to prelabel tasks** is on. This is what pre-marks **[LABEL DRUG]** in every sentence.
+3. **Data Import** tab → upload `data/processed/annotation/ls_tasks_shared.json` (50 sentences, G001–G050). Both annotators use this file: annotation is limited to these 50 (guidelines §9, reduced set, 2026-12-24). Do not import `ls_tasks_all.json` (210 sentences) unless you are told annotation is being extended.
+4. **Settings → Annotation**: check that **Use predictions to prelabel tasks** is on and the model version is `label_drug_marker`. Both are set automatically when the file is imported (checked on 1.23.2); this is what pre-marks **[LABEL DRUG]** in every sentence.
 
 **First-use check:** open the first sentence and confirm that it looks like §11 of the guidelines. You should see the header with the drug and section, grey context above and below, `[LABEL DRUG]` boxed in grey, and the attribute fields when you click a mention. Tell Kavinn about anything that differs.
 
 ## 4. Annotate one sentence
 
-Open the tasks in order with **Label All Tasks** (G001 first: the shared 50 come first).
+Open the tasks in order with **Label All Tasks**, starting at G001.
 
 1. **Mentions.** Click a type (DRUG, DRUG_CLASS, TARGET, REACTION, CONDITION; or press 1–5), then drag over the exact words. Leave out trailing spaces and punctuation. Never use the grey LABEL_DRUG type.
 2. **Relations.** Click the first mention (the subject, often `[LABEL DRUG]`), then click **Create relation** (the link icon in the region's panel on the right) and click the second mention. In the **Relations** list, open the new arrow and choose its type (CAUSES, INTERACTS_WITH, …). Check that the arrow points the right way (guidelines §5.1); there is a button to reverse it.
@@ -60,7 +58,7 @@ The normalisation pass (*norm_id*) comes after all sentences have mentions and r
 
 ## 6. Export and hand in
 
-When you finish a session: project page → **Export** → **JSON** → save it as `data/processed/annotation/exports/<your initials>_<YYYY-MM-DD>.json`. The export is also your backup. Second annotator: send the file to Kavinn, and do not look at each other's work until both have finished the 50 shared sentences (guidelines §10).
+When you finish a session: project page → **Export** → **JSON**. The browser saves the file to your Downloads folder; move it to `data/processed/annotation/exports/<your initials>_<YYYY-MM-DD>.json` (create the `exports` folder the first time). The export contains only sentences you have annotated, which is all a backup needs. Second annotator: send the file to Kavinn, and do not look at each other's work until both have finished the 50 shared sentences (guidelines §10).
 
 ## 7. If something goes wrong
 

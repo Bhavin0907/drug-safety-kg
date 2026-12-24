@@ -238,6 +238,13 @@ The sentences come from the six label sections used in Phase 2: boxed warning, c
 
 **Shared sentences.** The 50 sentences double-annotated by the second annotator are drawn at random from the stratified group, so that agreement reflects ordinary label text.
 
+**Reduced annotation set (decided 2026-12-24, before annotation started).** To fit the schedule, annotation covers only the 50 shared sentences (G001–G050, the first 50 in the saved annotation order; task file `ls_tasks_shared.json`), not all 210. Nothing is redrawn or re-split:
+- The 50 are a random draw from the stratified group, so the extraction scores remain unbiased; they are simply less precise. The calibration/test split stays as drawn: 24 calibration and 26 test sentences. Extraction scores are reported on the 26 test sentences, with confidence intervals.
+- No negation-supplement sentences are annotated. Only 8 of the 50 contain a word from the negation list (4 calibration, 4 test), and several of those will not be negated, so the size check above (about 50 negated relations) cannot be met and the top-up rule does not apply. Negation and certainty are reported as counts with intervals, not as headline scores.
+- Section groups hold 4 to 13 sentences each (2 to 7 in the test half), too few for scores per section.
+- The second annotator labels the same 50, so every annotated sentence is double-annotated and adjudicated (§10).
+- The remaining 160 sentences stay drawn in their saved order. If time allows, annotation continues from G051 under the same rules, and the full design above applies again.
+
 ## 10. Double annotation and adjudication
 
 - The second annotator labels the 50 shared sentences **independently**: no discussion and no looking at the first annotator's work until both are finished.
