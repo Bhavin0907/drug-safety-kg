@@ -1,0 +1,50 @@
+{
+  "rule": "stratified: per section group, shared then other sentences each in random order, assigned alternately; three random groups start with calibration. negation_supplement and any top-up: negation_test (never used for calibration).",
+  "seed_stream": [
+    42,
+    4
+  ],
+  "drawn_before_annotation": true,
+  "counts": {
+    "by_split": {
+      "calibration": 75,
+      "test": 75,
+      "negation_test": 60
+    },
+    "stratified_by_section_group": {
+      "adverse_reactions": {
+        "test": 13,
+        "calibration": 12
+      },
+      "boxed_warning": {
+        "calibration": 13,
+        "test": 12
+      },
+      "contraindications": {
+        "test": 13,
+        "calibration": 12
+      },
+      "drug_interactions": {
+        "calibration": 13,
+        "test": 12
+      },
+      "mechanism_of_action": {
+        "test": 13,
+        "calibration": 12
+      },
+      "warnings": {
+        "calibration": 13,
+        "test": 12
+      }
+    },
+    "shared_by_split": {
+      "test": 26,
+      "calibration": 24
+    },
+    "groups_starting_with_calibration": [
+      "boxed_warning",
+      "drug_interactions",
+      "warnings"
+    ]
+  }
+}

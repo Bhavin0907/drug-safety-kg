@@ -81,6 +81,8 @@ The lookup sheet was rebuilt before annotation began so that it matches the extr
 
 **Results to report after annotation.**
 
+**Calibration / test split (drawn 2026-12-24, before annotation).** Two later steps make choices on annotated data: the acceptance cut-offs for fuzzy and SapBERT normalisation candidates (step 2.4b) and any tuning of the negation and certainty rules (step 2.5). Scores measured on the sentences used to make those choices would be optimistic, so the stratified group was split once into a calibration half and a test half (`src/extract/gold_split.py`, seed stream [42, 4], separate from the four sampling streams). Within each section group, the shared sentences and then the remaining sentences, each in random order, are assigned alternately to the two halves; three randomly chosen groups (boxed warning, drug interactions, warnings) start with calibration, so each half holds 75 sentences, 12 or 13 per section group. The double-annotated sentences fall 24 in calibration and 26 in test, and the stratified sentences containing a negation-list word 14 and 9. The 60 supplement sentences, and any later top-up, are assigned to `negation_test` and are never used for calibration; negation and certainty are reported on the stratified test half alone and on the test half plus the supplement. The split is tracked in version control (`data/gold/gold_split.csv`, with the rule, seed and counts in `gold_split.json`) and is not shown in the Label Studio tasks, which are unchanged. **No annotation had been made or seen when the split was drawn**: annotation had not started, no Label Studio project data existed in the project, and the only annotation ever created was a synthetic one on a throwaway Label Studio instance, made to test the import and export round trip.
+
 > **[SLOT: annotation]** Annotation dates and annotators. Counts of gold mentions by type and relations by type. Inter-annotator agreement on the 50 shared sentences: mention F1 (exact and overlapping spans), relation F1, Cohen's kappa for type, polarity, certainty and significance. Number of adjudicated disagreements and guideline changes (with dates).
 
 > **[SLOT: negation size check]** Negated relations in the stratified group alone; negated relations in both groups together; whether the 20-sentence top-up was annotated (only if the combined count is below 50).
@@ -205,11 +207,11 @@ The 118 suppressed mappings are generic reaction words (114), endogenous substan
 
 **Figures to include.** Distribution of top embedding scores by entity group; the cascade as a funnel (scispaCy-only mentions → inside another type / exact / variant / candidates).
 
-> **[SLOT: normalisation cut-offs (step 2.4b)]** Gold calibration half: definition and size. Chosen acceptance rule (fuzzy, embedding or both) and cut-off(s) per entity group, with the criterion used to choose them (e.g. precision at or above a set level, then maximum recall). Precision and recall of accepted candidates on the calibration half at the chosen cut-off(s). Number of scispaCy-only mentions accepted at the cut-off(s). Policy for the ambiguous keys (DRUG 32, DRUG_CLASS 269, TARGET 565, CONDITION 39) and for spans with several entity types.
+> **[SLOT: normalisation cut-offs (step 2.4b)]** Number of gold mentions in the calibration half (75 sentences) usable for calibration. Chosen acceptance rule (fuzzy, embedding or both) and cut-off(s) per entity group, with the criterion used to choose them (e.g. precision at or above a set level, then maximum recall). Precision and recall of accepted candidates on the calibration half at the chosen cut-off(s). Number of scispaCy-only mentions accepted at the cut-off(s). Policy for the ambiguous keys (DRUG 32, DRUG_CLASS 269, TARGET 565, CONDITION 39) and for spans with several entity types.
 
 ## Evaluation
 
-All scores below are computed on the held-out half of the stratified gold group, never on sentences used for calibration.
+All extraction scores below are computed on the test half of the stratified gold group (75 sentences), never on the calibration half. Negation and certainty are reported on the test half alone and on the test half plus the negation supplement.
 
 > **[SLOT: mention detection]** Precision, recall and F1 per entity type, exact and overlapping spans, for dictionary only, scispaCy only (mapped to types), and the combined pipeline. Effect of the false-positive rules (with and without suppression).
 
@@ -231,8 +233,8 @@ All scores below are computed on the held-out half of the stratified gold group,
 
 ## Open questions
 
-- **Gold split.** The calibration and test halves of the stratified group are not yet defined. They should be drawn with a fixed seed, and stratified by section group, before the annotations are examined.
 - **Entity type of multi-type spans.** 115,556 spans are found in more than one dictionary, mostly as both CONDITION and REACTION; the section-and-context rule that settles the type belongs to steps 2.5–2.6.
 - **Longer suppressed names.** A longer name that is then suppressed can hide a shorter genuine mention (for example "mycobacterium tuberculosis", suppressed as an organism, hides the condition "tuberculosis"). This happened in only a few sentences, but the matcher could fall back to the next-longest match when a span is suppressed.
 - **Word-order variants.** For some strings the fuzzy token-sort score is 1.0 because only the word order differs ("blurred vision" and "vision blurred"); these could become a deterministic variant rule.
+- **Size of the test half.** The test half holds 75 sentences, 9 of them containing a negation-list word, so test-half negation estimates will rest mainly on the supplement. Confidence intervals should be reported with every test-half score.
 - **Tables.** Adverse-reaction tables (26,877 rows) are flagged but not yet extracted.

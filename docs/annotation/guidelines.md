@@ -2,6 +2,8 @@
 
 *Version 0.2, draft pending review (2026-12-23). Later changes are added with their date (§10).*
 
+*2026-12-24: calibration / test split of the stratified group drawn before annotation (§9); you are not told which half a sentence is in.*
+
 *2026-12-24: the lookup sheet now includes drug names outside RxNorm's Prescribable subset (withdrawn and non-US drugs such as indinavir, saquinavir, Coumadin), marked outside_prescribable (§7).*
 
 *Changes since v0.1: worked examples separating advice from negated findings (§6.1); "no dose adjustment is needed" is affirmed, not_significant (§6.1); the sample and its negation supplement (§9); annotating in Label Studio, including the attribute_conflict flag (§11).*
@@ -231,6 +233,8 @@ The sentences come from the six label sections used in Phase 2: boxed warning, c
 **Size check.** Negation recall needs about 50 negated relations to be estimated within roughly ±0.10. After annotation, the negated relations are counted first in the stratified group on its own (23 of its 150 sentences contain a word from the list), then in both groups together. Only if the combined count is below 50 are a further 20 supplement sentences (10 + 10) annotated; they are the next sentences in the saved random order of the pool. Both counts are reported in the build log.
 
 **You will not be told which group a sentence belongs to.** Sentences from both groups are shuffled together, and every sentence is annotated in exactly the same way. Knowing that a sentence was chosen for its negative wording could push an annotator towards marking it negated.
+
+**Calibration and test halves (drawn 2026-12-24, before any annotation).** The 150 stratified sentences are split into a calibration half (75) and a test half (75), balanced by section group and by shared status (`data/gold/gold_split.csv`, `src/extract/gold_split.py`). Pipeline settings that are chosen on annotated data, such as normalisation cut-offs and any tuning of negation rules, are chosen on the calibration half only; extraction scores are reported on the test half. The negation supplement (and any top-up) is never used for calibration: negation and certainty are reported on the stratified test half alone and on the test half plus the supplement. Annotation is the same for every sentence, and the split is not shown in Label Studio.
 
 **Shared sentences.** The 50 sentences double-annotated by the second annotator are drawn at random from the stratified group, so that agreement reflects ordinary label text.
 
