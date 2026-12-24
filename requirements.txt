@@ -16,3 +16,5 @@ transformers==5.27.1
 tokenizers==0.23.3
 huggingface-hub==2.8.0
 safetensors==0.8.0
+# Phase 3 step 3.5: confidence parameters (config/confidence.yaml)
+pyyaml==6.0.5

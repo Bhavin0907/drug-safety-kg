@@ -1,0 +1,55 @@
+# Edge confidence c(e) = w_source x evidence_strength x recency   (Phase 3, step 3.5; Novelty 2 input)
+#
+# PROVISIONAL DEFAULTS. Every number in this file is a starting value chosen before any calibration.
+# They are to be calibrated in Phase 4 and are not findings. src/kg/confidence.py reads this file and
+# writes w_source, evidence_strength, recency and confidence as separate properties on every edge, so
+# changing a value here and re-running that script updates the graph without reloading any data.
+
+version: provisional-2026-12-24
+
+# Reliability of the source as a whole (CLAUDE.md evidence ranking: FDA label > curated > FAERS signal).
+w_source:
+  "FDA label": 1.0      # reserved for Phase 2 label-derived edges
+  DrugCentral: 0.9
+  SIDER: 0.8
+  FAERS: 0.5
+
+# Recency: exponential decay on the edge's source_date, with a floor so that curated facts that nothing
+# has superseded are not erased by age alone.  recency = max(floor, 0.5 ** (age_years / half_life_years))
+recency:
+  half_life_years: 10
+  floor: 0.5
+  reference_date: "2026-12-24"   # fixed (not "today") so that a re-run gives identical values
+
+# Evidence strength in [0, 1], computed from the source's own evidence fields on the edge.
+evidence_strength:
+  FAERS:
+    # Normalised function of the lower 95% bound of the ROR, so a wide interval on few reports scores low:
+    #   lower bound L <= 1 -> 0;  L > 1 -> 1 - 1 / L   (L = 2 -> 0.5, L = 5 -> 0.8, L = 10 -> 0.9)
+    function: one_minus_inverse_ror_lower
+    below_min_reports: 0.0   # fewer than min_reports reports: no ROR, no evidence of disproportionality
+    zero_cell: 0.0           # ROR undefined because a cell of the 2x2 table is empty
+  DrugCentral_INTERACTS_WITH:   # by DrugCentral risk level (ddi_risk)
+    Contraindicated: 1.0
+    Avoid combination: 0.9
+    Critical: 0.9
+    Significant: 0.7
+    Potentially significant: 0.5
+  DrugCentral_TARGETS:          # by mechanism-of-action flag and whether an activity value was measured
+    moa_and_measured: 1.0
+    moa_only: 0.9
+    measured_only: 0.7
+    neither: 0.5
+  SIDER_CAUSES:
+    # numeric = a percentage frequency on a drug-arm row (descriptive categories such as "rare" or
+    # "postmarketing" are not measurements). Exceeds placebo: the largest drug-arm numeric frequency is
+    # higher than the largest placebo-arm frequency recorded for the same drug and reaction.
+    numeric_exceeds_placebo: 1.0
+    numeric_no_placebo_arm: 0.8
+    category_only: 0.7
+    no_frequency: 0.6
+    numeric_not_above_placebo: 0.5
+  # Edge types and sources with no evidence-strength rule yet (DrugCentral INDICATED_FOR,
+  # CONTRAINDICATED_IN, IN_CLASS; SIDER INDICATED_FOR) get this neutral value, so their confidence is
+  # w_source x recency. Phase 4 may add rules (e.g. approved vs off-label indications).
+  default: 1.0
