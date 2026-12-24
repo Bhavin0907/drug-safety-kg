@@ -1,0 +1,60 @@
+# FAERS reaction-term filter (Phase 3 cleanup before Phase 4).  Read by src/kg/term_filter.py.
+#
+# FLAG, NEVER DELETE. A rule that fires adds its name to the edge's term_flags list (and the pattern or
+# matched indication to term_flag_detail). No edge, count, statistic or confidence value is changed.
+# Phase 4 decides what each flag means for ranking and propagation.
+#
+# Rules are regular expressions (Python `re`, matched with re.search) against the upper-cased FAERS
+# preferred term, NOT a list of terms: the project keeps no standalone MedDRA term list (CLAUDE.md), and
+# without a MedDRA licence there is no SOC/HLGT hierarchy to filter on. A few anchored patterns (^...$)
+# name single, generic terms. Each category has an `exclude` pattern for terms that match `include` but
+# are adverse events (or administration-site reactions) and must stay unflagged.
+#
+# Choices that narrow the categories, and why:
+#   * device: administration-site reactions ("... SITE ...", e.g. catheter-site pain, implant-site rash)
+#     and foreign-body *sensation* are reactions in the patient, not device terms.
+#   * lab_test: names of tests and measurements, normal or negative results, and false-positive or
+#     interference terms. ABNORMAL RESULTS ("... INCREASED/DECREASED/ABNORMAL/POSITIVE") ARE NOT FLAGGED:
+#     under ICH E2A an abnormal laboratory finding is an adverse event (e.g. alanine aminotransferase
+#     increased, blood creatine phosphokinase increased). See broad_lab_result below, which is only
+#     counted in the log, never written to the graph.
+#   * pregnancy_process: pregnancy, labour, delivery and lactation as states or events, and exposure
+#     during pregnancy or lactation. Complications and outcomes (premature delivery, ectopic pregnancy,
+#     gestational diabetes) and contraceptive failure (unintended pregnancy) can be drug effects and are
+#     not flagged.
+#   * procedure: surgery, operations, therapies, transplants, dialysis, transfusion and similar. Drug
+#     reactions named after a therapy (toxic erythema of chemotherapy, allergy to immunoglobulin therapy)
+#     are excluded.
+
+version: term-filter-2026-12-24
+
+indication:
+  # A reported reaction that is one of the same drug's DrugCentral indications (approved, off-label,
+  # reduce-risk or symptomatic-treatment) is usually the treated condition, not an adverse event.
+  # Matched through three routes, each recorded: the condition's name equals the term (case-folded);
+  # the condition's SIDER MedDRA preferred term equals the term; the condition's UMLS CUI is one of the
+  # reaction's SIDER CUIs.
+  source: DrugCentral
+  routes: [name, meddra_pt, umls_cui]
+
+categories:
+  device:
+    include: '\bDEVICE\b|\bFOREIGN BODY\b|\bPROSTHE|\bIMPLANT|\bCATHETER\b'
+    exclude: '\bSITE\b|SENSATION'
+  procedure:
+    include: >-
+      \bPROCEDURE\b|\bSURGERY\b|\bOPERATION\b|THERAPY$|(ECTOMY|OTOMY|OSTOMY|PLASTY|SCOPY)$|TRANSPLANT$|TRANSPLANTATION\b|DIALYSIS$|TRANSFUSION$|\bBIOPSY$|\bINTUBATION$|MECHANICAL VENTILATION$|POSITIVE AIRWAY PRESSURE|POSITIVE PRESSURE BREATHING
+    # AUTOSCOPY is a hallucination, not an endoscopy; new-onset diabetes after transplantation and
+    # transplantation-associated food allergy are drug reactions (e.g. tacrolimus).
+    exclude: '^AUTOSCOPY$|TOXIC ERYTHEMA|\bALLERGY\b|DEPENDENCE ON|REFRACTORINESS|\bSITE\b|AFTER TRANSPLANTATION'
+  lab_test:
+    include: >-
+      \b(TEST|TESTS|SCAN|ASSESSMENT|ANALYSIS|MEASUREMENT|SCALE|SCORE|EXAMINATION|SCREEN|SCREENING|MONITORING)$|\b(NORMAL|NEGATIVE)$|FALSE POSITIVE|FALSE NEGATIVE|TEST INTERFERENCE
+    exclude: 'BELOW NORMAL|ABOVE NORMAL|BASE EXCESS|FLUID BALANCE'
+  pregnancy_process:
+    include: >-
+      ^PREGNANCY$|\bEXPOSURE\b.*\b(PREGNANCY|DELIVERY|BREAST FEEDING|BREAST MILK)\b|\b(MATERNAL|FOETAL|PATERNAL) EXPOSURE\b|EXPOSURE VIA (FATHER|PARTNER)|^(NORMAL )?(LABOUR|DELIVERY)$|^BREAST FEEDING$|^(TWIN|MULTIPLE|HIGH RISK) PREGNANCY$|^PREGNANCY OF PARTNER$|^(INDUCED LABOUR|LABOUR INDUCTION|LABOUR STIMULATION)$|^CAESAREAN SECTION$|^(FORCEPS|VACUUM EXTRACTOR|BREECH) DELIVERY$|^PREGNANCY TEST
+    exclude: 'COMPLICATION'
+
+# Logged only (counts), never written to the graph: the literal reading of "lab-test terms".
+broad_lab_result: '\b(INCREASED|DECREASED|ABNORMAL|POSITIVE|PRESENT|DETECTED|ABSENT)$'
