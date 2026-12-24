@@ -12,7 +12,7 @@ Phase 3 loads the Phase 1 tables into a Neo4j property graph (Neo4j 2026.11, Ent
 | 3.4 | `faers_evidence.py` | FAERS 2×2 tables, PRR and ROR; `REPORTED_WITH` edges |
 | 3.5 | `confidence.py` (+ `config/confidence.yaml`) | Edge confidence components and their product |
 | 3.6 | `validate.py` | Counts, degree distributions, orphans, provenance completeness, spot checks |
-| 3.7 | `faers_evidence.py`, `term_filter.py` (+ `config/term_filter.yaml`) | FAERS `evidence_status`; data-quality flags on FAERS terms and DrugCentral contraindications (flag, never delete) |
+| 3.7 | `faers_evidence.py`, `term_filter.py`, `combination_filter.py` (+ `config/term_filter.yaml`) | FAERS `evidence_status`; data-quality flags on FAERS terms and DrugCentral contraindications (flag, never delete) |
 
 The ontology, with every modelling decision and the date it was approved, is in `docs/kg/ontology.md`.
 
@@ -177,7 +177,32 @@ Fourteen edges are flagged by two rules (device and procedure 10, lab test and p
 
 All three groups share a near-empty cell *c*, which makes the ROR point estimate unstable. Ranking such pairs is therefore a question of the disproportionality statistic, not of the term vocabulary (see open questions).
 
-**Contraindications.** The same indication rule applied to DrugCentral `CONTRAINDICATED_IN` edges flags 6 of 19,250 (`indication_overlap`). They are triamcinolone with idiopathic thrombocytopenic purpura, betamethasone with adrenal cortical hypofunction, medroxyprogesterone, norethindrone and progesterone with irregular intermenstrual bleeding, and norethindrone with uterine leiomyoma. These appear to be route- or formulation-specific contraindications, or two label phrases (for example, abnormal versus undiagnosed uterine bleeding) mapped to one concept; this reading has not yet been checked against label text. The rule does not catch the contraindications of metformin that are not in its label (Step 3.6). Those follow a different mechanism, described under the limitations below.
+**Contraindications.** The same indication rule applied to DrugCentral `CONTRAINDICATED_IN` edges flags 6 of 19,250 (`indication_overlap`). They are triamcinolone with idiopathic thrombocytopenic purpura, betamethasone with adrenal cortical hypofunction, medroxyprogesterone, norethindrone and progesterone with irregular intermenstrual bleeding, and norethindrone with uterine leiomyoma. These appear to be route- or formulation-specific contraindications, or two label phrases (for example, abnormal versus undiagnosed uterine bleeding) mapped to one concept; this reading has not yet been checked against label text. The rule does not catch the contraindications of metformin that are not in its label (Step 3.6). Those follow a different mechanism, combination-product carry-over, handled by the next rule.
+
+**Combination-product carry-over.** DrugCentral attaches contraindications to ingredients without naming the product label they came from. A combination product's contraindications therefore reach every one of its ingredients. Because the source gives no product, "reached only through a combination" has to be tested against independent evidence. A contraindication *C* of drug *A* is flagged `combination_carryover` only when all four conditions hold for some partner *B*:
+1. *A* and *B* are ingredients of the same RxNorm multi-ingredient concept (MIN).
+2. *B* has the same DrugCentral contraindication.
+3. *B* carries *C* independently: a name of *C* appears in the safety sections of *B*'s single-ingredient FDA label (boxed warning, contraindications, warnings and precautions).
+4. No name of *C* appears anywhere in *A*'s single-ingredient label.
+
+Both matches lean towards not flagging. *B*'s test accepts only the condition's own names, while *A*'s test also accepts names without severity qualifiers or "finding"/"disorder", so a missed synonym can only prevent a flag. Pairs where either drug lacks a single-ingredient label are not flagged. Each flagged edge records the partner drugs, the RxNorm products (MIN with brand names) and the partner-product pairs; nothing is deleted and confidence is unchanged.
+
+The graph has 354 RxNorm MINs whose ingredients are all drugs in the graph (216 drugs with at least one partner). Of 5,388 contraindications that a combination partner shares, outcomes are:
+
+| Outcome | Edges |
+|---|---|
+| Flagged `combination_carryover` | 749 (3.9% of 19,250; 115 drugs) |
+| Not flagged: *A*'s own label mentions the condition (plausibly shared) | 957 |
+| Not flagged: no partner's label carries it independently | 3,357 |
+| Not flagged: no single-ingredient label for *A* or *B* (untestable) | 288 + 37 |
+
+Hydrochlorothiazide is the most frequent origin (202 edges, through its combinations with ACE inhibitors, angiotensin-receptor blockers and beta-blockers), followed by codeine (58), estradiol (51) and hydrocodone (44).
+
+For metformin, 6 of its 58 contraindications are flagged and 52 remain:
+- Four from pioglitazone (metformin / pioglitazone): body fluid retention, oedema, fracture of bone, malignant tumour of the urinary bladder.
+- Two from glipizide and glyburide (their metformin combinations): fever, haemolytic anaemia.
+
+The carry-over is **bidirectional**. Metformin is the origin of 15 flagged edges on pioglitazone, glyburide and glipizide, among them lactic acidosis and metabolic acidosis on all three, and shock, alcoholism, myocardial infarction and ketoacidosis. Metformin's lactic-acidosis and iodinated-contrast-radiography contraindications appear in DrugCentral under all seven of pioglitazone, rosiglitazone, glyburide, glipizide, sitagliptin, repaglinide and saxagliptin. The contrast-radiography edges are not flagged, because the concept name ("Radiography with IV Iodinated Contrast Agent") does not occur in label prose ("iodinated contrast imaging procedures"). Other carry-over escapes the rule for the same reason, or because the origin is a partner without a single-ingredient label: macular retinal oedema (pioglitazone's label says "macular edema") and weight gain (in DrugCentral only rosiglitazone among metformin's partners carries it, and it fails the label test). The flag is therefore a conservative lower bound on carry-over, not a complete correction.
 
 ## Known data-quality limitations
 
@@ -190,7 +215,7 @@ All three groups share a near-empty cell *c*, which makes the ROR point estimate
    - from the thiazolidinediones: macular retinal oedema, malignant tumour of the urinary bladder, fracture of bone, weight gain;
    - from the sulfonylureas: G6PD deficiency anaemia, haemolytic anaemia, hepatic porphyria.
 
-   Conversely, metformin's own contraindications appear under all seven of pioglitazone, rosiglitazone, glyburide, glipizide, sitagliptin, repaglinide and saxagliptin: lactic acidosis, radiography with iodinated contrast, and cobalamin deficiency. The pattern is consistent with contraindications from combination-product labels being attributed to every ingredient. The edges are kept as DrugCentral asserts them; a combination-product check and Phase 2 label edges are the planned remedies. Six further contraindications overlap the same drug's indications (Step 3.7).
+   Conversely, metformin's own contraindications appear under all seven of pioglitazone, rosiglitazone, glyburide, glipizide, sitagliptin, repaglinide and saxagliptin: lactic acidosis, radiography with iodinated contrast, and cobalamin deficiency. The pattern is consistent with contraindications from combination-product labels being attributed to every ingredient, and it runs in both directions. The edges are kept as DrugCentral asserts them. 749 are flagged `combination_carryover` with the partner and products that explain them (Step 3.7); that rule is conservative and leaves some carry-over unflagged, including the contrast-radiography edges on metformin's partners. Phase 2 label edges will allow each contraindication to be checked against the single-ingredient label. Six further contraindications overlap the same drug's indications (Step 3.7).
 5. **SIDER recency.** All SIDER edges sit on the recency floor (0.5), with a source date that is a file-timestamp proxy (Step 3.5).
 
 ## Design decisions across the phase
@@ -204,7 +229,11 @@ All three groups share a near-empty cell *c*, which makes the ROR point estimate
 ## Open questions for later phases
 
 - **Phase 4: use of the term flags.** Whether flagged FAERS edges are excluded, down-weighted or kept per rule, and whether product-use and medication-error terms need a rule of their own.
-- **Phase 4: disproportionality statistic.** The ROR point estimate is unstable for rare terms (limitation 3). A shrinkage estimate (e.g. a Bayesian information component or empirical-Bayes geometric mean) or a minimum on the reaction's total reports would make rankings more robust.
+- **Phase 4: shrinkage estimator for disproportionality.** The instability of the ROR for rare terms (limitation 3) should be handled by a shrinkage estimator, not by a term filter. A term filter can only remove vocabulary; it cannot stabilise a ratio whose comparator cell is nearly empty, and it would also remove genuine rare signals (chloramphenicol with grey syndrome, pentosan polysulfate with pigmentary maculopathy). Two estimators are standard in pharmacovigilance and citable:
+  - The **Information Component** (IC) of the BCPNN, IC = log<sub>2</sub>((*O* + 0.5)/(*E* + 0.5)), with its lower 95% credibility bound **IC025** as the signal criterion (Bate et al. 1998, *Eur J Clin Pharmacol* 54:315–321; Norén, Hopstadius and Bate 2013, *Stat Methods Med Res* 22:57–69). It is used by the WHO Uppsala Monitoring Centre.
+  - The **Gamma-Poisson Shrinker** empirical-Bayes geometric mean (**EBGM**, with its lower bound EB05) (DuMouchel 1999, *Am Stat* 53:177–190). It is used by the FDA.
+
+  Both shrink observed-to-expected ratios towards 1 when counts are small. Both can be computed from the cells already stored on each edge (*O* = *a*, *E* = *n*<sub>drug</sub> *n*<sub>reaction</sub>/*N*), so no FAERS data need to be fetched again.
 - **Phase 4: non-significant and zero evidence.** 505,306 FAERS edges have confidence 0, now separated by `evidence_status` (296,399 not significant, 208,889 too few reports, 18 not estimable), plus 3,493 exact zeros without edges. Whether any of these should act as weak negative evidence in noisy-OR combination is a Phase 4 decision.
 - **Phase 4: calibration.** All confidence parameters, including the neutral evidence strength of rule-less types and the SIDER recency floor (every SIDER edge is on it), are provisional.
 - **DrugCentral contraindications** are pooled across combination products (limitation 4). RxNorm's multi-ingredient products could identify the affected ingredient pairs; FDA label edges from Phase 2 will allow each contraindication to be checked against the single-ingredient label.

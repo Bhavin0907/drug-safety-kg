@@ -87,6 +87,14 @@ def main() -> None:
         for r in out["faers_evidence_status"]:
             log.info("FAERS evidence_status %s", r)
 
+        out["contraindication_flags"] = s.run(
+            "MATCH ()-[x:CONTRAINDICATED_IN {source: 'DrugCentral'}]->() RETURN count(x) AS n, "
+            "sum(CASE WHEN x.indication_overlap THEN 1 ELSE 0 END) AS indication_overlap, "
+            "sum(CASE WHEN x.combination_carryover THEN 1 ELSE 0 END) AS combination_carryover, "
+            "sum(CASE WHEN x.combination_carryover IS NULL OR x.indication_overlap IS NULL THEN 1 ELSE 0 END) "
+            "AS filter_not_run").single().data()
+        log.info("DrugCentral contraindication flags %s", out["contraindication_flags"])
+
         out["degree"], out["orphans"] = {}, {}
         for i, l in enumerate(LABELS, 1):
             deg = s.run(f"MATCH (n:{l}) RETURN COUNT {{ (n)--() }} AS k, coalesce(n.name, n.pt_name) AS name").data()

@@ -65,3 +65,21 @@ contraindication:
   # is flagged indication_overlap. Flag only; the edge and its confidence are unchanged.
   source: DrugCentral
   routes: [same_condition, name]
+
+combination_carryover:
+  # DrugCentral attaches contraindications per ingredient, without saying which product label they came
+  # from, so a combination product's contraindications reach every ingredient. A DrugCentral
+  # contraindication C on drug A is flagged combination_carryover only when ALL of these hold:
+  #   1. A and B are ingredients of the same RxNorm multi-ingredient concept (MIN);
+  #   2. B has the same DrugCentral contraindication (same Condition node);
+  #   3. B carries C independently: a name of C appears in the safety sections of B's single-ingredient
+  #      FDA label (strict match: the condition's names only);
+  #   4. A reaches C only through the combination: no name of C appears anywhere in A's single-ingredient
+  #      FDA label (generous match: also with severity qualifiers and "finding"/"disorder" removed).
+  # Without a single-ingredient label for A or B the pair is not flagged (counted as untestable).
+  # Both matching rules lean towards NOT flagging: a missed synonym can only prevent a flag.
+  b_sections: [boxed_warning, contraindications, warnings_and_cautions, warnings, precautions]
+  a_sections: [boxed_warning, contraindications, warnings_and_cautions, warnings, precautions,
+               drug_interactions, adverse_reactions, mechanism_of_action]
+  a_strip_qualifiers: '^(acute|chronic|severe|prolonged|mild|moderate|known|primary|secondary)\b[ -]*'
+  strip_suffixes: '\s*\(?(finding|disorder)\)?$'
