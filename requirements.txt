@@ -18,3 +18,5 @@ huggingface-hub==2.8.0
 safetensors==0.8.0
 # Phase 3 step 3.5: confidence parameters (config/confidence.yaml)
 pyyaml==6.0.5
+# Phase 4 step 4.1: gamma quantiles for the IC025 credibility bound (already installed via scikit-learn)
+scipy==1.17.1
