@@ -6,6 +6,8 @@
 
 *2026-12-24: the lookup sheet now includes drug names outside RxNorm's Prescribable subset (withdrawn and non-US drugs such as indinavir, saquinavir, Coumadin), marked outside_prescribable (§7).*
 
+*2026-12-27: five rulings from the first annotator, made after G001–G005 were annotated: endogenous substances are not DRUG mentions, and interacting foods are (§4.1); antagonising or binding a target is a target relation (§5.1); boxed-warning titles are headings (§4.7, §5.2); "monitor for signs of X" asserts that the drug can cause X (§5.2).*
+
 *Changes since v0.1: worked examples separating advice from negated findings (§6.1); "no dose adjustment is needed" is affirmed, not_significant (§6.1); the sample and its negation supplement (§9); annotating in Label Studio, including the attribute_conflict flag (§11).*
 
 ## 1. Purpose
@@ -40,8 +42,10 @@ There are five mention types.
 A specific active substance, named by ingredient, salt, brand or common name.
 
 - Include: *romidepsin*, *PANHEMATIN*, *atorvastatin calcium* (one span), *warfarin*, *rifampin*, *alcohol*, *St. John's wort*, *grapefruit juice*. Treat any substance the label handles as an interacting or causative agent as a DRUG; whether it has a drug identifier is decided later.
+- **Foods and dietary agents that interact are DRUG mentions** (ruling 2026-12-27): *cheese*, *grapefruit juice*, *caffeine*, *alcohol*.
 - Include the label drug's own name and brand name whenever they appear.
 - Exclude: dosage forms and products without a substance (*tablets*, *the injection*), pronouns and generic references (*this drug*, *it*), and pharmacokinetic quantities (*AUC*, *Cmax*, *plasma concentrations*).
+- **Endogenous substances are not DRUG mentions** (ruling 2026-12-27): *acetylcholine*, *serotonin*, *bradykinin* and other substances the body makes, named in the sentence as part of a mechanism. Do not mark them.
 
 ### 4.2 DRUG_CLASS
 
@@ -96,6 +100,7 @@ The same word can be either. Ask one question: **is this state caused, or feared
 - **Shared words.** "hepatic or renal impairment" is marked as one span; write the expanded concepts in the note ("hepatic impairment; renal impairment").
 - **Abbreviations.** In "alanine aminotransferase (ALT)", mark only the long form. Mark a standalone abbreviation (*ALT increased*) as written.
 - **Do not mark** section cross-references ("[see Warnings and Precautions (5.2)]", "( 7.1 )"), headings, doses or percentages.
+- **Boxed-warning titles are headings** (ruling 2026-12-27). A title such as "WARNING: HYPERSENSITIVITY REACTIONS See full prescribing information for complete boxed warning" or "WARNING: POTENTIAL RISK OF MYOCARDIAL INFARCTION WITH LONG-TERM USE" gets no mentions and no relations, even when it names a risk; the risk is annotated in the body sentences that assert it (§5.2).
 
 ## 5. Relations
 
@@ -114,11 +119,17 @@ A relation links two mentions, or links a mention to the **label drug**. Most la
 | TREATS | DRUG → CONDITION | "Hemin is indicated for acute porphyria." |
 | OUTCOME_OF | REACTION → DRUG/CLASS | The reaction that results from an interaction (§5.3) |
 
+**A drug acting on a target is a target relation, not an interaction** (ruling 2026-12-27). When a sentence says that a drug antagonizes or binds a receptor or other TARGET ("trospium antagonizes the effect of acetylcholine on muscarinic receptors", "binds competitively to cholinergic receptors", "binding to the alpha 2-delta subunit"), annotate INHIBITS from the drug to the TARGET. Never use INTERACTS_WITH for it: that relation is only for two drugs or drug classes. Hedged mechanisms keep the relation and record the hedge in certainty ("binding ... may be involved" is possible).
+
 A contraindicated **combination** ("contraindicated with strong CYP3A4 inhibitors") is INTERACTS_WITH with `ddi_type = advise`, not CONTRAINDICATED_IN. CONTRAINDICATED_IN is for conditions only.
 
 ### 5.2 Warnings that state a risk
 
 Warnings usually state a risk without a causal verb: "Hepatotoxicity: cases of fatal hepatic failure have been reported." Annotate CAUSES from [LABEL DRUG] to each reaction. Record how certain the statement is with the attribute in §6.2, not by leaving the relation out.
+
+**"Monitor for signs of X" asserts that the drug can cause X** (ruling 2026-12-27). "Monitor patients for signs and symptoms of neurological impairment" and "follow patients closely for signs of respiratory depression and sedation" are annotated CAUSES from the drug (or [LABEL DRUG]) to each reaction, certainty *possible*. Every occurrence gets its own relation, including a reaction that is named once as a risk and again as something to monitor. In an interaction sentence that names the partner drug, the reaction is linked to the partner with OUTCOME_OF instead (§5.3); when the partner is named only in another sentence, use CAUSES from the label drug.
+
+Only the body of a boxed warning asserts its risks; its title is a heading (§4.7).
 
 ### 5.3 Interactions
 
