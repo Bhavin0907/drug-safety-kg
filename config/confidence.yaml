@@ -6,7 +6,7 @@
 # writes w_source, evidence_strength, recency and confidence as separate properties on every edge, so
 # changing a value here and re-running that script updates the graph without reloading any data.
 
-version: provisional-2026-12-28.2   # .2: flag penalties and absence evidence (step 4.7); IC025 since step 4.5
+version: provisional-2026-12-28.3   # .3: exact zeros need E >= 3; .2: flag penalties, absence evidence (4.7)
 # Source weights and the factors below stay PROVISIONAL (decision 2026-12-28): they are not calibrated;
 # src/kg/sensitivity.py varies them over the ranges in config/sensitivity.yaml instead.
 
@@ -89,6 +89,9 @@ flag_penalties:
 # misses most adverse events (under-reporting), so absence of a signal is much weaker evidence than its
 # presence. Applied to edges of the listed types matched on (Drug rxcui, Reaction pt_key); the FAERS edges
 # themselves are not changed (their evidence strength is already 0). At most one factor applies per edge.
+# Rule: IC <= 0 means the pair is reported no more often than expected, and counts as absence evidence;
+# IC > 0 with IC025 <= 0 means too few reports to tell, and counts neither way (evidence strength 0, no
+# absence factor).
 absence_evidence:
   applies_to: [CAUSES]
   faers_no_disproportionality:   # REPORTED_WITH edge with enough reports and observed <= expected
@@ -97,6 +100,8 @@ absence_evidence:
     max_ic: 0.0                  # IC point estimate <= this (no excess over the expected count)
   faers_exact_zero:              # pair in faers_zero_pairs (a = 0 by exact pair search; no edge)
     factor: 0.9
-    min_expected: 0.0            # expected count n_drug n_reaction / N must reach this (0 = every zero).
-                                 # Median expected count of the 3,493 zeros is 0.55: most zeros are what
-                                 # chance alone predicts. Raising this is an open option, not applied.
+    min_expected: 3.0            # expected count E = n_drug n_reaction / N must reach this (decision
+                                 # 2026-12-28). If the pair were reported at the expected rate, P(a = 0) =
+                                 # exp(-E) under a Poisson count; a zero is surprising at the 5% level only
+                                 # when exp(-E) <= 0.05, i.e. E >= ln 20 = 3.0. 413 of the 3,493 zeros
+                                 # qualify (median E of all zeros 0.55). Varied 1-5 in the sensitivity run.
