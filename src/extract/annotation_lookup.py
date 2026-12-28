@@ -113,7 +113,8 @@ def reactions() -> pd.DataFrame:
     form.update({t.lower(): t for t in sider})
     terms = sorted(form.values(), key=str.lower)
     return pd.DataFrame({"type": "REACTION", "norm_id": ["pt:" + t for t in terms],
-                         "preferred_name": terms, "name": terms, "detail": "FAERS/SIDER term"})
+                         "preferred_name": terms, "name": terms, "detail": "FAERS/SIDER term",
+                         "outside_prescribable": False})
 
 
 @lru_cache(maxsize=1)
