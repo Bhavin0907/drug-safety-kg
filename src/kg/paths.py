@@ -510,7 +510,7 @@ def main() -> None:
     log.info("config %s; enabled interaction shapes: %s", cfg["version"],
              [f"{x.name} ({x.kind}, {len(x.patterns)} orientation(s))" for x in shapes])
     out = {}
-    spot = json.loads((KG / "validation.json").read_text(encoding="utf-8"))["spot_checks"]["two_hop_via_in_class"]
+    spot = json.loads((KG / "validation.json").read_text(encoding="utf-8"))["spot_checks"]["class_path_3_edges"]
     expected = sorted({r["partner"] for r in spot})
     log.info("Phase 3 validation: warfarin reaches %d drugs through CYP2C9 Substrates (class path)", len(expected))
     with driver() as d, d.session() as s:

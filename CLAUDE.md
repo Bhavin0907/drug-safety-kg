@@ -16,6 +16,8 @@ Base paper: MedSumGraph (Kim, Yoo, Jeong, 2026, Artificial Intelligence in Medic
 2. **Uncertainty propagation in multi-hop reasoning.** Path confidence is the product of edge confidences along the path. Independent paths to the same conclusion combine with noisy-OR: `1 - prod(1 - C(path_i))`. Edge confidence `c(e)` combines source reliability, evidence strength, extraction confidence and a recency decay. The exact formula is decided in Phase 4; keep it configurable.
 3. **Query-adaptive hybrid retrieval.** `S(d|q) = alpha(q) * S_graph + (1 - alpha(q)) * S_vector`, where `alpha` depends on query intent, estimated hop count and graph evidence strength. Fixed-weight hybrid is a baseline, not our method.
 
+**Path length and hop count are counted in edges (relationships)** everywhere: a direct interaction is 1 edge, the class-mediated path Drug -> DrugClass - DrugClass <- Drug is 3 edges.
+
 ## Data sources
 | Dataset | Access | Role |
 |---|---|---|

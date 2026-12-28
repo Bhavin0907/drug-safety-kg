@@ -6,7 +6,7 @@ provenance completeness; and spot checks against known pharmacology:
      the partner);
   2. a known contraindication (metformin in lactic acidosis and kidney disease);
   3. drug-reaction pairs with a high ROR (top pairs by lower 95% bound; clozapine-agranulocytosis);
-  4. a two-hop interaction path through IN_CLASS (warfarin -> CYP2C9 Substrates <-> class <- drug),
+  4. a three-edge interaction path through IN_CLASS (warfarin -> CYP2C9 Substrates <-> class <- drug),
      with the product of the three edge confidences (a preview of Phase 4 path confidence).
 Writes every result to the log and to data/processed/kg/validation.json.
 Log: logs/kg_validate.log.
@@ -51,7 +51,7 @@ SPOT = {
         RETURN type(e) AS type, e.source AS source, e.a AS a, e.n_drug AS n_drug, round(e.ror, 1) AS ror,
                round(e.ror_ci_low, 1) AS ror_low, round(e.prr, 1) AS prr, e.freq_desc AS sider_freq,
                round(e.confidence, 3) AS confidence""",
-    "two_hop_via_in_class": """
+    "class_path_3_edges": """
         MATCH p = (w:Drug {name: 'warfarin'})-[e1:IN_CLASS]->(c1:DrugClass {name: 'CYP2C9 Substrates'})
                   -[e2:INTERACTS_WITH]-(c2:DrugClass)<-[e3:IN_CLASS]-(x:Drug)
         WHERE x <> w

@@ -41,7 +41,7 @@ DrugCentral's `ddi` table links drug *classes*. 7,338 of its 7,466 rows link two
 
 - **Every row is kept as a class-level edge** between `DrugClass` nodes (`level = class`): this is what DrugCentral asserts.
 - **Single-drug classes become ingredient edges** (`level = ingredient`, `derived_from = single_drug_class`), since the class *is* the drug.
-- **Group classes are not expanded.** A query reaches them through `(Drug)-[:IN_CLASS]->(:DrugClass)-[:INTERACTS_WITH]-(:DrugClass)<-[:IN_CLASS]-(Drug)`. That is a two-hop path whose confidence Phase 4 can propagate (Novelty 2), instead of thousands of materialised pairs that would look like direct evidence.
+- **Group classes are not expanded.** A query reaches them through `(Drug)-[:IN_CLASS]->(:DrugClass)-[:INTERACTS_WITH]-(:DrugClass)<-[:IN_CLASS]-(Drug)`. That is a three-edge path whose confidence Phase 4 can propagate (Novelty 2), instead of thousands of materialised pairs that would look like direct evidence.
 
 ## Decisions (approved 2026-12-24)
 
