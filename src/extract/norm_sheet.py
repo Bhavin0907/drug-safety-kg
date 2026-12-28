@@ -22,7 +22,16 @@ so that the Label Studio export remains the single gold record.
       are skipped, so the pass can be done in parts. Annotations are backed up first, and
       re-importing the same sheet changes nothing.
 
+  python -m src.extract.norm_sheet fill
+      copies each filled identifier (and its note) to the empty rows of the same mention
+      text and type (case ignored), and records the source row in filled_from, so that each
+      distinct string is looked up once. A row already filled is never overwritten; if the
+      filled rows of one string disagree, its empty rows are left empty and listed. Close
+      the sheet in Excel first. import applies the same fill in memory before its checks.
+
 Several identifiers for one shared-words span (guidelines 4.7) are separated by "; ".
+For a TARGET, the human entry is expected (guidelines 7): import warns, without stopping,
+when a TARGET identifier has no Homo sapiens entry in the lookup sheet.
 Save the sheet from Excel as "CSV UTF-8". Needs LABEL_STUDIO_PAT in .env.
 """
 from __future__ import annotations
@@ -40,7 +49,7 @@ from src.extract.accept_predictions import BACKUPS, ROOT, get, session
 
 SHEET = ROOT / "data" / "processed" / "annotation" / "norm_sheet.csv"
 PREFIX = len("[LABEL DRUG] ")
-COLUMNS = ["item_id", "type", "mention", "norm_id", "norm_note", "lookup_command",
+COLUMNS = ["item_id", "type", "mention", "norm_id", "norm_note", "filled_from", "lookup_command",
            "section", "sentence", "start", "end", "region_id", "annotation_id"]
 ALLOWED = {  # mention type -> identifier prefixes (guidelines 7)
     "DRUG": ("rxcui:",),
@@ -83,6 +92,7 @@ def export(s, url, project, force):
                 "item_id": t["data"]["item_id"], "type": typ, "mention": v["text"],
                 "norm_id": norm.get(r["id"], ""),
                 "norm_note": old_note.split("norm: ", 1)[1] if "norm: " in old_note else "",
+                "filled_from": "",
                 "lookup_command": f'python -m src.extract.annotation_lookup search {typ} "{v["text"]}"',
                 "section": t["data"]["header"], "sentence": text[PREFIX:],
                 "start": v["start"], "end": v["end"], "region_id": r["id"], "annotation_id": a["id"]})
@@ -100,9 +110,70 @@ def export(s, url, project, force):
 def vocabularies():
     from src.extract.annotation_lookup import reactions, sheet
 
-    known = {k: set(v) for k, v in sheet().groupby("type").norm_id}
+    sh = sheet()
+    known = {k: set(v) for k, v in sh.groupby("type").norm_id}
+    tg = sh[sh.type == "TARGET"]
+    known["HUMAN_TARGET"] = set(tg[tg.detail.astype(str).str.contains("Homo sapiens")].norm_id)
     pts = {n.lower(): n for n in reactions().preferred_name}
     return known, pts
+
+
+def propagate(rows: list[dict]) -> tuple[int, list[str]]:
+    """Fill empty rows from filled rows with the same (type, mention text), case ignored.
+
+    Never overwrites a filled row. Returns the number of rows filled and the strings left
+    unfilled because their filled rows disagree."""
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for r in rows:
+        groups.setdefault((r["type"], r["mention"].strip().lower()), []).append(r)
+    n, conflicts = 0, []
+    for (typ, text), grp in groups.items():
+        done = [r for r in grp if r["norm_id"].strip()]
+        empty = [r for r in grp if not r["norm_id"].strip()]
+        if not done or not empty:
+            continue
+        values = {(r["norm_id"].strip(), r["norm_note"].strip()) for r in done}
+        if len(values) > 1:
+            conflicts.append(f"{typ} {grp[0]['mention']!r}: filled rows disagree "
+                             f"({' | '.join(sorted(v[0] + (f' [note: {v[1]}]' if v[1] else '') for v in values))}), "
+                             f"{len(empty)} empty row(s) left")
+            continue
+        src = done[0]
+        for r in empty:
+            r["norm_id"], r["norm_note"] = src["norm_id"].strip(), src["norm_note"].strip()
+            r["filled_from"] = f"{src['item_id']}:{src['start']}"
+            n += 1
+    return n, conflicts
+
+
+def read_sheet() -> list[dict]:
+    if not SHEET.exists():
+        raise SystemExit(f"{SHEET.name} not found; run export first")
+    try:
+        rows = list(csv.DictReader(SHEET.open(encoding="utf-8-sig")))
+    except UnicodeDecodeError:
+        raise SystemExit("the sheet is not UTF-8; save it from Excel as 'CSV UTF-8'")
+    for r in rows:
+        r.setdefault("filled_from", "")
+        r["filled_from"] = r["filled_from"] or ""
+    return rows
+
+
+def fill() -> None:
+    rows = read_sheet()
+    n, conflicts = propagate(rows)
+    for c in conflicts:
+        log.warning(c)
+    fields = list(rows[0].keys()) if rows else COLUMNS
+    try:
+        with SHEET.open("w", newline="", encoding="utf-8-sig") as f:
+            w = csv.DictWriter(f, fieldnames=fields)
+            w.writeheader()
+            w.writerows(rows)
+    except PermissionError:
+        raise SystemExit(f"cannot write {SHEET.name}: close it in Excel and run fill again")
+    log.info("filled %d repeat row(s); %d of %d rows now have norm_id",
+             n, sum(bool(r["norm_id"].strip()) for r in rows), len(rows))
 
 
 def check_row(row, known, pts) -> tuple[list[str], list[str]]:
@@ -135,14 +206,20 @@ def check_row(row, known, pts) -> tuple[list[str], list[str]]:
 
 
 def import_(s, url, project, dry_run):
-    if not SHEET.exists():
-        raise SystemExit(f"{SHEET.name} not found; run export first")
-    try:
-        rows = list(csv.DictReader(SHEET.open(encoding="utf-8-sig")))
-    except UnicodeDecodeError:
-        raise SystemExit("the sheet is not UTF-8; save it from Excel as 'CSV UTF-8'")
+    rows = read_sheet()
+    n_rep, conflicts = propagate(rows)
+    for c in conflicts:
+        log.warning(c)
+    if n_rep:
+        log.info("%d empty repeat row(s) take the identifier of the same string (as `fill` would)", n_rep)
     known, pts = vocabularies()
     filled = [r for r in rows if r["norm_id"].strip()]
+    for r in filled:
+        for x in r["norm_id"].split(";"):
+            x = x.strip()
+            if x.startswith("dc_target:") and x in known.get("TARGET", set()) and x not in known["HUMAN_TARGET"]:
+                log.warning("%s TARGET %r: %s has no Homo sapiens entry; use the human target unless the "
+                            "sentence is about a non-human one (guidelines 7)", r["item_id"], r["mention"], x)
     errors, plan = [], {}
     for r in filled:
         errs, ids = check_row(r, known, pts)
@@ -205,7 +282,7 @@ def import_(s, url, project, dry_run):
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("command", choices=["export", "import"])
+    ap.add_argument("command", choices=["export", "fill", "import"])
     ap.add_argument("--project", type=int, default=1)
     ap.add_argument("--force", action="store_true", help="export: overwrite an existing sheet")
     ap.add_argument("--dry-run", action="store_true", help="import: check only")
@@ -214,6 +291,9 @@ def main() -> None:
     if args.sheet:
         global SHEET
         SHEET = Path(args.sheet).resolve()
+    if args.command == "fill":
+        fill()
+        return
     s, url = session()
     if args.command == "export":
         export(s, url, args.project, args.force)

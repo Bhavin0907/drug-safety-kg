@@ -6,6 +6,8 @@
 
 *2026-12-24: the lookup sheet now includes drug names outside RxNorm's Prescribable subset (withdrawn and non-US drugs such as indinavir, saquinavir, Coumadin), marked outside_prescribable (§7).*
 
+*2026-12-28: normalisation rulings: human entries for targets, and one identifier per concept for shared-words spans (§7).*
+
 *2026-12-27: five rulings from the first annotator, made after G001–G005 were annotated: endogenous substances are not DRUG mentions, and interacting foods are (§4.1); antagonising or binding a target is a target relation (§5.1); boxed-warning titles are headings (§4.7, §5.2); "monitor for signs of X" asserts that the drug can cause X (§5.2).*
 
 *Changes since v0.1: worked examples separating advice from negated findings (§6.1); "no dose adjustment is needed" is affirmed, not_significant (§6.1); the sample and its negation supplement (§9); annotating in Label Studio, including the attribute_conflict flag (§11).*
@@ -214,11 +216,11 @@ If a relation holds only for a group named in the sentence ("increased risk of b
 After mentions and relations are complete, assign each mention an identifier. Drugs, classes, targets and conditions are in the lookup sheet (`data/processed/annotation/lookup_sheet.csv`); reaction terms are found with the search command (`python -m src.extract.annotation_lookup search REACTION "<words>"`), because the project does not write out a list of MedDRA terms. Write identifiers in these forms: `rxcui:11289`, `dc_class:FDA:<code>` or `dc_ddiclass:<id>`, `dc_target:<id>`, `dc_concept:<id>`, `pt:<term>`, or `NONE`.
 
 - DRUG: the RxNorm ingredient (RxCUI). The sheet also lists withdrawn and non-US drugs that are outside RxNorm's Prescribable subset (column *outside_prescribable* = True, e.g. indinavir, Coumadin → warfarin). Use them exactly like any other drug; do not write NONE for a real drug because it is old or not sold in the US.
-- DRUG_CLASS and TARGET: the DrugCentral class or target.
+- DRUG_CLASS and TARGET: the DrugCentral class or target. **For a TARGET, use the human (*Homo sapiens*) entry** (ruling 2026-12-28): DrugCentral lists many targets once per species (rat, cow, guinea pig and others), and the search shows the species in the *detail* column. Choose a non-human entry only when the sentence is about a non-human target, such as a bacterial or viral enzyme, and say so in the note.
 - REACTION: the MedDRA preferred term, from the terms that occur in FAERS and SIDER.
 - CONDITION: the DrugCentral concept, falling back to a preferred term.
 
-**Where to enter identifiers (2026-12-28).** Use the normalisation sheet, not Label Studio's *norm_id* field: run `python -m src.extract.norm_sheet export`, fill in the *norm_id* column (and *norm_note* for NONE) of `data/processed/annotation/norm_sheet.csv`, save it as CSV UTF-8, and run `python -m src.extract.norm_sheet import`. The import checks every row and then writes the identifiers into the annotations. A shared-words span (§4.7) takes one identifier per concept, separated by "; ".
+**Where to enter identifiers (2026-12-28).** Use the normalisation sheet, not Label Studio's *norm_id* field: run `python -m src.extract.norm_sheet export`, fill in the *norm_id* column (and *norm_note* for NONE) of `data/processed/annotation/norm_sheet.csv`, save it as CSV UTF-8, and run `python -m src.extract.norm_sheet import`. The import checks every row and then writes the identifiers into the annotations. A shared-words span (§4.7) takes one identifier per concept, separated by "; " (ruling 2026-12-28), e.g. `dc_target:<id of the sodium channel>; dc_target:<id of the calcium channel>` for "sodium and calcium channel". A string that occurs more than once needs to be looked up only once: fill its first row and run `python -m src.extract.norm_sheet fill`, which copies the identifier to the empty repeats.
 
 If nothing fits, write **NONE**. Do not pick the nearest term when it means something different. "Elevated liver enzymes" may match a term exactly, but if the closest available term is narrower (only one enzyme), write NONE and note the closest candidate. Unmappable mentions are expected and are part of what the gold set measures.
 
