@@ -6,7 +6,7 @@
 # Keys are dotted paths into config/confidence.yaml; values are [low, high]. The baseline is the value
 # in config/confidence.yaml.
 
-version: sensitivity-2026-12-28
+version: sensitivity-2026-12-28.2   # .2: exact-zero threshold, evidence strengths, recency, source cap
 seed: 20261228
 
 parameters:
@@ -23,16 +23,38 @@ parameters:
   # absence evidence is weak by decision: from a 30% reduction to none
   absence_evidence.faers_no_disproportionality.factor: [0.7, 1.0]
   absence_evidence.faers_exact_zero.factor: [0.7, 1.0]
+  # exact-zero threshold on the expected count: P(a = 0) = exp(-E) from 0.37 (E = 1) to 0.007 (E = 5)
+  absence_evidence.faers_exact_zero.min_expected: [1.0, 5.0]
+  # evidence-strength rule values: about +-0.1 around each baseline value (capped at 1)
+  evidence_strength.DrugCentral_INTERACTS_WITH.Contraindicated: [0.9, 1.0]
+  evidence_strength.DrugCentral_INTERACTS_WITH.Avoid combination: [0.8, 1.0]
+  evidence_strength.DrugCentral_INTERACTS_WITH.Critical: [0.8, 1.0]
+  evidence_strength.DrugCentral_INTERACTS_WITH.Significant: [0.6, 0.8]
+  evidence_strength.DrugCentral_INTERACTS_WITH.Potentially significant: [0.4, 0.6]
+  evidence_strength.SIDER_CAUSES.numeric_exceeds_placebo: [0.9, 1.0]
+  evidence_strength.SIDER_CAUSES.numeric_no_placebo_arm: [0.7, 0.9]
+  evidence_strength.SIDER_CAUSES.category_only: [0.6, 0.8]
+  evidence_strength.SIDER_CAUSES.no_frequency: [0.5, 0.7]
+  evidence_strength.SIDER_CAUSES.numeric_not_above_placebo: [0.4, 0.6]
+  evidence_strength.default: [0.7, 1.0]      # rule-less types: IN_CLASS, CONTRAINDICATED_IN (and indications)
+  # DrugCentral_TARGETS values are not varied: no scored claim uses a TARGETS edge.
+  # recency: half-life 5-20 years; floor from 0.2 to 0.9. Every SIDER edge (11.2 years old) sits on the
+  # floor at the baseline (0.5 ** (11.2 / 10) = 0.46 < 0.5), so the floor sets SIDER's recency directly.
+  recency.half_life_years: [5.0, 20.0]
+  recency.floor: [0.2, 0.9]
 
 one_at_a_time_points: 7      # evenly spaced over each range, endpoints included; others at baseline
 joint_samples: 300           # all parameters drawn together, uniformly over the ranges (seeded)
 constraint_curated_above_faers: true   # joint samples: min(DrugCentral, SIDER) > FAERS (CLAUDE.md ranking)
+keep_order_within:           # joint samples: the values of each rule table keep their baseline order
+  - evidence_strength.DrugCentral_INTERACTS_WITH
+  - evidence_strength.SIDER_CAUSES
 
 top_k: [20, 100, 1000]       # top-k sets include every claim tied with the k-th score
 
 # Ablations re-run at every setting: does each conclusion (how much the component changes the ranking)
 # hold across the parameter ranges? Effect = 1 - Jaccard of the top-100 sets, and Spearman correlation.
 ablations:
-  interaction: [no_dedup, best_path_only]
+  interaction: [no_dedup, best_path_only, no_source_cap]
   adverse_reaction: [best_path_only, no_flags, no_absence, ror_evidence]
   contraindication: [no_dedup, no_flags]

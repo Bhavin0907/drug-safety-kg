@@ -39,11 +39,16 @@ with every factor stored as a separate edge property beside the product, and the
 
 ### Absence evidence: weak, by design
 
-A FAERS edge with enough reports and no disproportionality is evidence against an adverse reaction, and so is an exact zero (a drug and a reaction that never appear together in FAERS). Such evidence lowers the confidence of claims about the same drug–reaction pair from other sources, currently SIDER side-effect edges, by a configurable factor of 0.9. A FAERS edge counts as absence evidence when it has at least three reports (the minimum used for PRR and ROR; Evans et al. 2001) and an information component at or below 0, meaning the pair is reported no more often than expected. Edges with a positive information component but a lower bound at or below 0 are underpowered rather than absent, and they count neither way.
+A FAERS edge with enough reports and no disproportionality is evidence against an adverse reaction, and so is an exact zero (a drug and a reaction that never appear together in FAERS). Such evidence lowers the confidence of claims about the same drug–reaction pair from other sources, currently SIDER side-effect edges, by a configurable factor of 0.9. The rule distinguishes two situations that both give a FAERS edge an evidence strength of 0:
+
+- **IC ≤ 0 (with at least three reports):** the pair is reported no more often than expected. This is absence evidence, and it lowers the other sources' claims about the pair.
+- **IC > 0 but IC025 ≤ 0:** the pair is reported more often than expected, but there are too few reports to tell whether the excess is real. This is not absence evidence, and it counts neither way.
+
+Only the first counts as absence evidence. The minimum of three reports is the one used for PRR and ROR (Evans et al. 2001).
 
 The factor is deliberately weak because absence of a signal in spontaneous reporting is much weaker evidence than its presence. Spontaneous reporting systems such as FAERS receive reports for a small and variable fraction of adverse events; a systematic review estimated median under-reporting at 94% (Hazell and Shakir 2006, *Drug Saf* 29:385–396). Under-reporting is heavier for well-known, mild or delayed reactions, and for reactions that resemble the treated disease. A missing or non-disproportionate report count is therefore compatible with a real effect that is simply not reported, whereas a strong disproportionality is hard to produce without some real association or a reporting artefact (which the flags address). The FAERS edges themselves are unchanged: their evidence strength is already 0 when the information component's lower bound is at or below 0.
 
-On the current graph, 25,217 SIDER edges meet the FAERS criterion and 3,493 are exact zeros, so 28,710 of the 132,462 SIDER edges are lowered. For most exact zeros, a zero is also what chance alone predicts: the expected count *n*<sub>drug</sub> *n*<sub>reaction</sub>/*N* has a median of 0.55, and only 1,182 of the 3,493 pairs have an expected count of at least 1. A minimum expected count can be set in the configuration (`min_expected`, currently 0, so every zero counts). Each lowered edge records which rule applied (`absence_rule`) and the FAERS evidence behind it (`absence_ref`).
+An exact zero counts only when a zero is informative. If the pair were reported at its expected rate *E* = *n*<sub>drug</sub> *n*<sub>reaction</sub>/*N*, a Poisson count would be zero with probability e<sup>−*E*</sup>. This falls to 5% only when *E* ≥ ln 20 ≈ 3.0, so exact zeros count as absence evidence only when *E* ≥ 3 (`min_expected`). For most zeros, a zero is what chance alone predicts: the median expected count of the 3,493 zeros is 0.55, and 413 reach the threshold. The threshold is varied from 1 to 5 in the sensitivity analysis. On the current graph, 25,217 SIDER edges meet the FAERS criterion and 413 are informative exact zeros, so 25,630 of the 132,462 SIDER edges are lowered. Each lowered edge records which rule applied (`absence_rule`) and the FAERS evidence behind it (`absence_ref`).
 
 ### Path scoring
 
@@ -54,53 +59,89 @@ The confidence of a path is the product of the confidences of its edges, and the
 
 For every claim, the scorer returns the groups, their path confidences and the paths they collapse, so a score can be traced back to its evidence. Scoring exposed one further case of non-independent evidence. DrugCentral lists some contraindications under two concepts that normalise to the same condition, such as *Epilepsy* and *Seizure disorder*, for 36 drug–condition pairs. Noisy-OR would have raised these pairs from 0.881 to 0.986 on a single source's assertion. The evidence identity of DrugCentral contraindications is now the source and the node pair (`@endpoints` in `config/paths.yaml`), so such edges count once.
 
+### Per-source cap
+
+De-duplication removes copies of the same source row, but it does not stop one source from being counted many times through different rows. DrugCentral asserts many interactions at class level, and a drug pair that falls under several interacting class pairs collects one evidence group per class row. Under plain noisy-OR, these groups pushed scores above what any single DrugCentral assertion supports: sildenafil–isosorbide reached 0.983 from three DrugCentral groups, while a direct DrugCentral edge contributes at most 0.881. Class membership should not multiply one curator's assertion, because rows for a drug's many classes are one database's view, not independent evidence.
+
+Each source's contribution to a claim is therefore capped (`config/scoring.yaml`). The groups of one source s combine by noisy-OR, and the result is capped at the confidence of s's strongest assertion edge for the claim:
+
+  A<sub>s</sub> = min(1 − ∏<sub>g ∈ s</sub>(1 − C(p<sub>g</sub>)), max<sub>g ∈ s</sub> c(e<sub>g</sub>)),  S = 1 − ∏<sub>s</sub>(1 − A<sub>s</sub>),
+
+where e<sub>g</sub> is the assertion edge of group g: the interaction edge of a class-mediated path, or the edge itself for a direct path. The cap is what a direct edge carrying that assertion would contribute, since membership edges are not part of it. Several class rows can still lift a class-only claim towards that level, but never above it. Evidence from different sources still combines by noisy-OR. Only interaction claims have several groups from one source, so only they are affected: 3,111 of 16,188 claims are lowered, by up to 0.436.
+
+The change at the top of the interaction ranking is almost total. The top-100 sets with and without the cap (ties included; 108 and 107 claims) share 4 claims (Jaccard 4/211 = 0.019), all MAOI–ephedrine pairs. Without the cap, the top 107 were pairs with the most evidence groups: 100 had three to six groups, led by sildenafil–isosorbide, amiodarone–saquinavir and saquinavir–quinidine. With the cap, the top is 108 claims tied at 0.881, combinations of a monoamine oxidase inhibitor with an SSRI, SNRI, tricyclic antidepressant or indirectly acting sympathomimetic. DrugCentral marks these classes as *Contraindicated* with each other, the strongest risk level in the data, which only 9 class-level rows carry. The former leaders fall to their single strongest assertion (*Critical*, 0.793, rank 120). The interaction ranking now follows the strength of the source's assertion, not the number of classes a pair shares.
+
 ## Results
+
+All results below use confidence configuration `provisional-2026-12-28.3` (exact zeros need *E* ≥ 3) and scoring configuration `scoring-2026-12-28` (per-source cap on).
 
 ### Claim scores at the provisional parameters (step 4.8)
 
-| Family | Claims with score > 0 | More than one evidence group | Median score | Maximum |
-|---|---|---|---|---|
-| Interaction (Drug–Drug) | 16,188 | 3,336 | 0.567 | 0.983 |
-| Adverse reaction (Drug–Reaction) | 524,433 | 108,142 (SIDER and FAERS) | 0.270 | 0.695 |
-| Contraindication (Drug–Condition) | 19,214 | 0 | 0.881 | 0.881 |
+| Family | Claims with score > 0 | More than one evidence group | Noisy-OR above best path | Median score | Maximum |
+|---|---|---|---|---|---|
+| Interaction (Drug–Drug) | 16,188 | 3,336 | 1,496 | 0.440 | 0.881 |
+| Adverse reaction (Drug–Reaction) | 524,433 | 108,142 (SIDER and FAERS) | 57,154 | 0.270 | 0.695 |
+| Contraindication (Drug–Condition) | 19,214 | 0 | 0 | 0.881 | 0.881 |
 
-Without de-duplication, 5,711 interaction claims would score higher, by up to 0.183, and 36 contraindication claims by up to 0.247. Interaction scores take only 41 distinct values, because DrugCentral's risk levels are categorical. The top-ranked interaction is sildenafil–isosorbide (0.983, three evidence groups); the top drug–reaction claims combine a SIDER side effect with a strong FAERS signal (sodium oxybate–cataplexy 0.695, canagliflozin–genital fungal infection 0.695).
+Interaction scores take few distinct values, because DrugCentral's risk levels are categorical. 7,749 claims score 0.342 (a single class-mediated *Significant* path) and 1,858 score 0.793 (a direct *Critical* assertion). The top 108, tied at 0.881, are the class-level *Contraindicated* MAOI combinations described above. The top drug–reaction claims combine a SIDER side effect with a strong FAERS signal (sodium oxybate–cataplexy 0.695, canagliflozin–genital fungal infection 0.695).
 
 ### Sensitivity analysis (step 4.9)
 
-Eleven parameters were varied: three source weights, five flag penalties and two absence factors. The analysis used 70 one-at-a-time settings (seven points per range) and 300 joint settings drawn uniformly over all ranges, with a fixed seed; 8 draws were rejected because they placed a curated source at or below FAERS. For every setting, the edge confidences were recomputed and every claim re-scored. Rankings were compared with the baseline by Spearman correlation over claims with a positive score, and by the Jaccard overlap of the top-*k* sets, in which claims tied with the *k*-th score are included.
+Twenty-four parameters were varied, over the ranges given in `config/sensitivity.yaml`:
+- the three source weights;
+- the five flag penalties;
+- the two absence factors and the exact-zero threshold (*E* from 1 to 5);
+- the five DrugCentral risk-level values, the five SIDER frequency-rule values and the default evidence strength (each about ±0.1);
+- the recency half-life (5–20 years) and floor (0.2–0.9).
+
+The evidence-strength values of TARGETS edges were not varied, because no scored claim uses them. The analysis ran 168 one-at-a-time settings (seven points per range) and 300 joint settings drawn uniformly with a fixed seed. Joint draws were rejected when a curated source weight fell at or below the FAERS weight (7 rejections). Within each evidence-strength rule table, the sampled values were reassigned in their baseline order, so that, for example, *Critical* never exceeds *Contraindicated*.
 
 | Family | Spearman (min / 5th pct / median) | Jaccard top-20 (5th pct / median) | Jaccard top-100 (5th pct / median) | Jaccard top-1000 (5th pct / median) |
 |---|---|---|---|---|
-| Interaction | 0.937 / 0.953 / 0.991 | 0.441 / 0.643 | 0.133 / 0.982 | 0.681 / 0.996 |
-| Adverse reaction | 0.778 / 0.799 / 0.971 | 1.000 / 1.000 | 0.980 / 1.000 | 0.525 / 0.631 |
+| Interaction | 0.914 / 0.953 / 0.991 | 0.906 / 0.991 | 0.906 / 0.991 | 0.864 / 0.993 |
+| Adverse reaction | 0.769 / 0.784 / 0.934 | 1.000 / 1.000 | 0.904 / 1.000 | 0.426 / 0.603 |
 | Contraindication | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 |
 
 *Joint settings (n = 300).*
 
-One-at-a-time variation identifies which parameter drives each change:
+**Interaction claims.** With the per-source cap, the DrugCentral weight no longer reorganises the top of the ranking: across its whole range (0.7–1.0) the top-100 overlap stays at or above 0.908, where without the cap it fell to 0.090. The ranking now depends on the DrugCentral risk-level values, and only at one point: when two levels become equal. Raising *Critical* to 1.0, the value of *Contraindicated*, merges the 1,858 *Critical* claims into the top tie (top-100 overlap 0.063). Lowering *Contraindicated* to 0.9, the value of *Critical* and *Avoid combination*, does the same (0.055). Any strictly ordered set of values within the ranges keeps the top set; one-at-a-time values short of equality give overlaps of 0.91 to 1.00. In the joint settings, where order is kept but levels can come close, the top-100 overlap fell below 0.5 in 1 setting of 300 (below 0.9 in 15), against 73 of 300 without the cap. The default evidence strength (the IN_CLASS membership edges) and the recency half-life change the ranking only slightly (Spearman ≥ 0.954; top-100 overlap ≥ 0.991).
 
-- **Contraindications** are stable for every parameter. Their scores take two levels (flagged or not), so any penalty below 1 gives the same ranking. Only ignoring the `combination_carryover` flag (penalty 1.0) changes the top set (Jaccard 0.962); the Spearman correlation is not informative for a two-level score.
-- **Drug–reaction claims**: the top 20 and top 100 are stable across all ranges. Each of the baseline top 20 stays within one rank of its baseline position in every joint setting, and the top-100 overlap never falls below 0.923. Below the top, the ranking depends on the relative weights of FAERS and SIDER. Varying the FAERS weight from 0.2 to 0.7 lowers the Spearman correlation to 0.787 and the top-1000 overlap to 0.455; varying the SIDER weight lowers them to 0.977 and 0.637. The relative weight decides whether a SIDER-only claim outranks a FAERS-only claim. The flag penalties have smaller effects (`term_flagged`: Spearman ≥ 0.982, top-20 overlap ≥ 0.905), and the absence factors smaller still (Spearman ≥ 0.994, top sets unchanged).
-- **Interaction claims** use only DrugCentral edges, so only the DrugCentral weight matters. For weights from 0.7 to 0.9, the top-100 overlap is at least 0.907. Above about 0.93 the top of the ranking reorganises (top-100 overlap 0.362 at 0.95 and 0.090 at 1.0), because noisy-OR saturates as edge confidences approach 1. At the baseline weight of 0.9, the number of evidence groups decides the top: 100 of the 107 claims in the top-100 set have three or more groups. At 1.0, two strong groups outrank three to six weaker ones, and 103 of the 122 claims in the set have exactly two groups. The top-20 overlap is low throughout (5th percentile 0.441), because the top-20 set consists of a few large blocks of tied scores that move as blocks.
+**Drug–reaction claims.** The top 20 are stable: across the joint settings, no top-20 claim moves more than six ranks, and the first four never move. The depth of the ranking depends on the balance between SIDER and FAERS, which is set jointly by the SIDER weight, the FAERS weight and the recency terms. Since every SIDER edge is 11.2 years old, the recency floor acts as a second SIDER weight. Raising the floor from 0.5 to 0.9 lowers the Spearman correlation to 0.859 and the top-1000 overlap to 0.596, while floors below 0.5 change almost nothing (Spearman ≥ 0.996), because the decay value of 0.46 then applies instead. The recency half-life (top-1000 overlap ≥ 0.603) and the SIDER frequency-rule values (≥ 0.576) act through the same balance. The top-100 overlap falls below 0.9 in 15 joint settings. All of them combine a short half-life or a low floor with a SIDER weight that is low relative to FAERS, so that SIDER evidence counts for little. The effective ratio of a SIDER edge's weight to a FAERS edge's weight, w<sub>source</sub> × recency, explains most of the remaining variation. Most joint settings have a ratio above the baseline value of 0.81, and across them, rank agreement with the baseline falls as the ratio grows (Spearman correlation between the ratio and the agreement −0.88).
+
+This ratio exposes a property of the provisional values. At the baseline it is already 0.81 (SIDER 0.8 × 0.5 = 0.40, against FAERS 0.5 × 0.989 = 0.49): after recency, a curated SIDER edge weighs less than a FAERS edge, although the source weights alone rank SIDER above FAERS. The recency floor therefore reverses the evidence ranking of CLAUDE.md for every SIDER edge, and the ranking constraint in the sensitivity analysis, which acts on source weights only, does not prevent it; 102 of the 300 joint settings have an effective SIDER weight below the FAERS weight.
+
+**Absence evidence and flags.** The exact-zero threshold has no measurable effect on any ranking (Spearman ≥ 0.9999), because only 204 to 1,182 SIDER edges are affected across its range. The absence factors and the two-drug and contraindication flags have small effects (drug–reaction Spearman ≥ 0.994). `term_flagged` and `report_cluster_suspected` replace at most one of the top 20 drug–reaction claims (top-20 overlap ≥ 0.905). Contraindications are unaffected by every parameter except ignoring the `combination_carryover` flag (top-100 overlap 0.962).
 
 ### Ablation conclusions under parameter variation
 
-Each ablation was re-run at every one of the 371 settings. Its effect is the share of the top-100 set that changes (1 − Jaccard), together with the Spearman correlation between the ablated and the full ranking.
+Each ablation was re-run at every one of the 469 settings. Its effect is the share of the top-100 set that changes (1 − Jaccard), together with the Spearman correlation between the ablated and the full ranking.
 
 | Family | Ablation | Effect on top 100, baseline (range) | Spearman, baseline (range) |
 |---|---|---|---|
-| Interaction | best path only (no noisy-OR) | 0.937 (0.493–0.937) | 0.939 (0.885–0.956) |
-| Interaction | no de-duplication | 0.027 (0.000–0.096) | 0.994 (0.931–0.999) |
-| Adverse reaction | best path only (no noisy-OR) | 1.000 (0.987–1.000) | 0.959 (0.953–0.997) |
-| Adverse reaction | ROR instead of IC025 for FAERS | 0.230 (0.214–0.230) | 0.905 (0.899–0.952) |
-| Adverse reaction | no flag penalties | 0.095 (0.020–0.095) | 0.979 (0.951–1.000) |
+| Interaction | no per-source cap | 0.981 (0.202–0.984) | 0.982 (0.929–0.995) |
+| Interaction | best path only (no noisy-OR) | 0.937 (0.001–0.968) | 0.963 (0.936–0.974) |
+| Interaction | no de-duplication | 0.092 (0.000–0.977) | 1.000 (0.999–1.000) |
+| Adverse reaction | best path only (no noisy-OR) | 1.000 (0.969–1.000) | 0.959 (0.954–0.999) |
+| Adverse reaction | ROR instead of IC025 for FAERS | 0.230 (0.230–0.413) | 0.905 (0.899–0.953) |
+| Adverse reaction | no flag penalties | 0.095 (0.020–0.131) | 0.979 (0.953–1.000) |
 | Adverse reaction | no absence evidence | 0.000 (0.000–0.000) | 0.998 (0.979–1.000) |
 | Contraindication | no flag penalties | 0.039 (0.000–0.039) | (not defined: all scores tie) |
-| Contraindication | no de-duplication | 0.000 (0.000–0.001) | 0.983 (0.378–0.983) |
+| Contraindication | no de-duplication | 0.000 (0.000–0.000) | 1.000 (1.000–1.000) |
 
-The ordering of the ablations by effect is the same in all 371 settings for all three families. Multi-path combination by noisy-OR changes the top of both multi-evidence rankings the most. The choice of FAERS statistic comes next for drug–reaction claims, then the flags. Absence evidence never reaches the top 100 drug–reaction claims, because a claim at the top has a FAERS signal, which by construction excludes FAERS absence evidence for the same pair; its effect is confined to SIDER-only claims. These effects are measured as rank agreement without ground truth; the Phase 6 ablations on the gold question set will reuse the same harness with retrieval metrics.
+The ordering of the ablations by effect is the same in all 469 settings for drug–reaction claims and contraindications. For interactions it is the same in 436 of 469. In 31 of the other 33, the two largest effects (the per-source cap and noisy-OR) swap places; in the remaining two, de-duplication moves up the order. For interaction claims, the top-100 effect of an ablation can swing widely (de-duplication: 0.000 to 0.977), because the top set is one block of tied scores. A small score difference that splits or merges the block replaces most of the set, while the Spearman correlation hardly moves (de-duplication: ≥ 0.999). With the cap in place, de-duplication matters little for interactions: the cap already limits a source's repeated rows to its strongest assertion. Absence evidence never reaches the top 100 drug–reaction claims, because a claim at the top has a FAERS signal, which by construction excludes FAERS absence evidence for the same pair. These effects are measured as rank agreement without ground truth; the Phase 6 ablations on the gold question set will reuse the same harness with retrieval metrics.
+
+### Changes from the first sensitivity run
+
+The first run (11 parameters, 371 settings, no per-source cap, all exact zeros counted) found the interaction top 100 unstable under the DrugCentral weight: top-100 overlap 5th percentile 0.133, and 73 of 300 joint settings below 0.5. That instability came from noisy-OR saturating over many class rows from one source. The per-source cap removes it (5th percentile 0.906; 1 setting of 300 below 0.5). Adding the recency terms and the evidence-strength values widened the drug–reaction results (Spearman median 0.971 → 0.934; top-100 overlap 5th percentile 0.980 → 0.904). This reflects the larger parameter space, mainly the recency floor, not a change in the method.
 
 ### Interpretation
 
-The provisional values are defensible where the conclusions of this work rest. The top of the drug–reaction ranking, the contraindication ranking and the ordering of every ablation do not depend on them within the ranges tested. Two dependencies are findings rather than noise. First, the ranking of drug–reaction claims below the top few hundred depends on the ratio of the FAERS and SIDER weights, so any result that uses deep drug–reaction rankings (for example Recall@1000) must report that ratio. Second, the top of the interaction ranking is governed by a trade-off between the number of evidence groups and their strength, and this trade-off turns over as edge confidences approach 1. The trade-off is also exposed to a modelling assumption: noisy-OR treats class-level assertions from one curated database as independent once their source rows differ, which may overstate the evidence for pairs that sit in many DrugCentral classes.
+The provisional values are defensible where the conclusions of this work rest. Within the ranges tested, the following do not depend on them:
+- the top of the drug–reaction ranking;
+- the contraindication ranking;
+- the top of the interaction ranking, as long as DrugCentral's risk levels keep distinct values;
+- the ordering of the drug–reaction and contraindication ablations, and the ordering of the interaction ablations in 436 of 469 settings.
+
+Two dependencies are findings rather than noise:
+- **Deep drug–reaction rankings depend on the effective SIDER-to-FAERS weight ratio.** Any result that uses them (for example Recall@1000) must report the source weights and recency parameters. At the provisional values, the recency floor already places SIDER edges below FAERS edges, contrary to the intended evidence ranking. Either the floor or the SIDER weight should be revisited, or the ranking should be enforced on w<sub>source</sub> × recency rather than on w<sub>source</sub> alone.
+- **The interaction ranking is categorical.** It is ordered by DrugCentral's risk levels, and its top-k sets are blocks of tied claims, so top-k metrics on interactions should be reported with ties made explicit.

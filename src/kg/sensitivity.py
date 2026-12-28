@@ -1,20 +1,22 @@
 """Phase 4, step 4.9: sensitivity of claim rankings to the provisional confidence parameters (Novelty 2).
 
-The source weights, flag penalties and absence factors in config/confidence.yaml are provisional and are
-not calibrated (decision 2026-12-28). This script varies them over the ranges in config/sensitivity.yaml
+The source weights, flag penalties, absence factors and exact-zero threshold, evidence-strength rule
+values, and recency half-life and floor in config/confidence.yaml are provisional and are not calibrated
+(decisions 2026-12-28). This script varies them over the ranges in config/sensitivity.yaml
 and measures how the claim rankings of scoring.py and the ablation conclusions change:
 
   one-at-a-time  each parameter over evenly spaced points of its range, the others at baseline
   joint          all parameters drawn together, uniformly over the ranges (seeded), with every curated
-                 source weight above the FAERS weight
+                 source weight above the FAERS weight and the values of each rule table in their
+                 baseline order (keep_order_within)
 
-For every setting, c(e) is recomputed in memory from the stored components (evidence_strength, recency,
-flags, absence_rule) with the same rules as confidence.py (flag_factor, absence_factor), and every claim is
-re-scored with scoring.ClaimTable. Compared with the baseline ranking:
+For every setting, c(e) is recomputed in memory (EdgeModel: evidence strength from the stored rule,
+recency from the source date, flags, absence rule from the FAERS inputs) with the same rules as
+confidence.py, and every claim is re-scored with scoring.ClaimTable. Compared with the baseline ranking:
   Spearman correlation over claims with a positive score, and Jaccard overlap of the top-k sets (ties
   with the k-th score included); the baseline rank range of the top-20 claims across the joint samples.
-Ablations (no de-duplication, best path only, no flag penalties, no absence evidence, ROR instead of
-IC025 evidence for FAERS) are re-run at every setting; their effect on the ranking (1 - Jaccard@100,
+Ablations (no de-duplication, best path only, no per-source cap, no flag penalties, no absence evidence,
+ROR instead of IC025 evidence for FAERS) are re-run at every setting; their effect on the ranking (1 - Jaccard@100,
 Spearman) is summarised across settings, with how often the ordering of the ablations by effect is the
 baseline ordering.
 
@@ -30,6 +32,7 @@ from __future__ import annotations
 import copy
 import json
 import time
+from datetime import date
 
 import numpy as np
 import pandas as pd
@@ -51,55 +54,103 @@ EXTRA = {"REPORTED_WITH": ["ror_ci_low", "stats_status", "ic025"]}
 # ---------------------------------------------------------------- edge confidence in memory ---------------------
 
 def load_edges(session, ccfg: dict, eidx: dict[str, int]) -> pd.DataFrame:
-    """Stored components and flags of every edge in the claim tables, in edge-universe order."""
+    """Stored components, rules, flags and absence inputs of every edge in the claim tables, in
+    edge-universe order."""
     flags = sorted({f for fs in ccfg.get("flag_penalties", {}).values() for f in fs})
+    ab_types = set(ccfg["absence_evidence"]["applies_to"])
     parts = []
     for t in TYPES:
         own = list(ccfg.get("flag_penalties", {}).get(t, {}))
         cols = ["e.edge_id AS edge_id", "type(e) AS type", "e.source AS source", "e.evidence_strength AS es",
+                "e.evidence_rule AS evidence_rule", "toString(e.source_date) AS source_date",
                 "e.recency AS recency", "e.absence_rule AS absence_rule", "e.confidence AS confidence"]
         cols += [f"e.{f} AS {f}" for f in own] + [f"e.{x} AS {x}" for x in EXTRA.get(t, [])]
-        df = pd.DataFrame(session.run(f"MATCH ()-[e:{t}]->() RETURN {', '.join(cols)}").data())
+        opt = ""
+        if t in ab_types:
+            opt = "OPTIONAL MATCH (x)-[f:REPORTED_WITH]->(y) "
+            cols += ["x.rxcui AS rxcui", "y.pt_key AS pt_key", "f.a AS faers_a", "f.ic AS faers_ic"]
+        df = pd.DataFrame(session.run(f"MATCH (x)-[e:{t}]->(y) {opt}RETURN {', '.join(cols)}").data())
+        if t in ab_types:
+            df = df.merge(C.zero_pairs(), on=["rxcui", "pt_key"], how="left")
         for f in flags:
             if f not in df:
                 df[f] = False
         parts.append(df)
     e = pd.concat(parts, ignore_index=True)
     e["pos"] = e.edge_id.map(eidx)
-    if e.pos.isna().any() or len(e) != len(eidx):
+    if e.pos.isna().any() or len(e) != len(eidx) or e.edge_id.duplicated().any():
         raise SystemExit("edge universe and edge table differ")
     return e.sort_values("pos").reset_index(drop=True)
 
 
 class EdgeModel:
-    """c(e) for any parameter setting, from the stored components, with confidence.py's rules."""
+    """c(e) for any parameter setting, with confidence.py's rules:
+      evidence strength  from the edge's stored evidence_rule and the setting's rule tables (FAERS: the
+                         stored IC025 value, or the ROR rule for the ror ablation)
+      recency            max(floor, 0.5 ** (age / half_life)), age from source_date to the reference date
+      flag factor        confidence.flag_factor
+      absence factor     confidence.absence_rule (recomputed, so min_reports, max_ic and min_expected can
+                         vary) and confidence.absence_factor
+    """
+
+    TABLES = {("INTERACTS_WITH", "DrugCentral"): "DrugCentral_INTERACTS_WITH", ("CAUSES", "SIDER"): "SIDER_CAUSES"}
 
     def __init__(self, edges: pd.DataFrame, base_cfg: dict):
         self.e, self.base = edges, base_cfg
+        n = len(edges)
         self.types = {t: np.flatnonzero(edges.type.to_numpy() == t) for t in edges.type.unique()}
         self.sources = {s: np.flatnonzero(edges.source.to_numpy() == s) for s in edges.source.unique()}
-        self.es = edges.es.to_numpy(float)
-        self.recency = edges.recency.to_numpy(float)
-        self.absence_rule = edges.absence_rule.to_numpy()
+        self.es_stored = edges.es.to_numpy(float)
+        rule = edges.evidence_rule.to_numpy()
+        tsrc = list(zip(edges.type, edges.source))
+        self.rule_idx = []                      # (table, key, edge indices)
+        covered = np.zeros(n, dtype=bool)
+        for (t, src), table in self.TABLES.items():
+            m = np.array([x == (t, src) for x in tsrc])
+            keys = np.where(m, [r.split(":", 1)[1] if r.startswith("ddi_risk:") else r for r in rule], None)
+            for k in pd.unique(keys[m]):
+                idx = np.flatnonzero(m & (keys == k))
+                self.rule_idx.append((table, k, idx))
+                covered[idx] = True
+        dflt = np.flatnonzero(rule == "default")
+        self.rule_idx.append((None, "default", dflt))
+        covered[dflt] = True
+        self.fixed = np.flatnonzero(~covered)     # FAERS: evidence strength from IC025, not a rule table
+        if set(edges.type.iloc[self.fixed]) - {"REPORTED_WITH"}:
+            raise SystemExit("edges without a rule-table evidence strength other than FAERS")
+        ref = date.fromisoformat(base_cfg["recency"]["reference_date"])
+        self.age = edges.source_date.map(lambda x: (ref - date.fromisoformat(x)).days / 365.25).to_numpy(float)
         pens = base_cfg.get("flag_penalties", {})
         self.flags = {t: edges.iloc[self.types[t]][list(pens[t])].reset_index(drop=True) for t in pens if t in self.types}
+        self.ab = [(t, edges.iloc[self.types[t]][["faers_a", "faers_ic", "zero_expected"]].reset_index(drop=True))
+                   for t in base_cfg["absence_evidence"]["applies_to"] if t in self.types]
         f = self.types["REPORTED_WITH"]
-        faers = edges.iloc[f]
         ror_cfg = copy.deepcopy(base_cfg["evidence_strength"])
         ror_cfg["FAERS"]["function"] = "one_minus_inverse_ror_lower"
-        self.es_ror = self.es.copy()
-        self.es_ror[f] = C.evidence("REPORTED_WITH", "FAERS", faers, ror_cfg)[0].to_numpy(float)
+        self.es_ror_faers = C.evidence("REPORTED_WITH", "FAERS", edges.iloc[f], ror_cfg)[0].to_numpy(float)
 
     def conf(self, cfg: dict, flags: bool = True, absence: bool = True, ror: bool = False) -> np.ndarray:
-        w = np.empty(len(self.e))
+        n = len(self.e)
+        w = np.empty(n)
         for s, idx in self.sources.items():
             w[idx] = float(cfg["w_source"][s])
-        ff = np.ones(len(self.e))
+        es = np.empty(n)
+        es[self.fixed] = self.es_stored[self.fixed]
+        if ror:
+            es[self.types["REPORTED_WITH"]] = self.es_ror_faers
+        for table, k, idx in self.rule_idx:
+            es[idx] = float(cfg["evidence_strength"][table][k] if table else cfg["evidence_strength"]["default"])
+        rc = cfg["recency"]
+        recency = np.maximum(float(rc["floor"]), 0.5 ** (self.age / float(rc["half_life_years"])))
+        ff = np.ones(n)
         if flags:
             for t, sub in self.flags.items():
                 ff[self.types[t]] = C.flag_factor(sub, t, cfg, rules=False)[0]
-        af = C.absence_factor(self.absence_rule, cfg) if absence else 1.0
-        return w * (self.es_ror if ror else self.es) * self.recency * ff * af
+        af = np.ones(n)
+        if absence:
+            for t, sub in self.ab:
+                af[self.types[t]] = C.absence_factor(C.absence_rule(sub, cfg), cfg)
+        return w * es * recency * ff * af
 
 
 def set_param(cfg: dict, dotted: str, value: float) -> None:
@@ -164,6 +215,13 @@ def settings(scfg: dict, ccfg: dict) -> list[dict]:
     while n < scfg["joint_samples"]:
         tries += 1
         vals = {p: float(rng.uniform(lo, hi)) for p, (lo, hi) in params.items()}
+        for prefix in scfg.get("keep_order_within", []):
+            # values of one rule table keep their baseline order: sampled values are sorted and handed out
+            # in the order of the baseline values (highest first; ties in config order)
+            ps = [p for p in params if p.startswith(prefix + ".")]
+            ps_sorted = sorted(ps, key=lambda p: -get_param(ccfg, p))
+            for p, v in zip(ps_sorted, sorted((vals[p] for p in ps), reverse=True)):
+                vals[p] = v
         if scfg.get("constraint_curated_above_faers"):
             w = {k.split(".")[1]: v for k, v in vals.items() if k.startswith("w_source.")}
             full = {s: w.get(s, ccfg["w_source"][s]) for s in ("DrugCentral", "SIDER", "FAERS")}
@@ -217,6 +275,8 @@ def main() -> None:
             return t.score(model.conf(cfg, absence=False))
         if a == "ror_evidence":
             return t.score(model.conf(cfg, ror=True))
+        if a == "no_source_cap":
+            return t.score(c, cap=False)
         raise SystemExit(f"unknown ablation {a}")
 
     rows, top_ranks = [], {f: [] for f in tables}
