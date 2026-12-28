@@ -62,9 +62,6 @@ CORE = ["edge_id", "source", "source_version", "source_date", "source_date_basis
         "extraction_method"]
 COMPONENTS = ["w_source", "evidence_strength", "evidence_rule", "recency", "confidence", "confidence_params"]
 
-CLASS_DDI = "-[:IN_CLASS]->(:DrugClass)-[:INTERACTS_WITH]-(:DrugClass)<-[:IN_CLASS]-"
-DIRECT_DDI = "-[:INTERACTS_WITH]-"
-
 STEP = re.compile(r"(<)?-\[:([A-Z_|]+)\]-(>)?")
 NODE = re.compile(r"\((?::([A-Za-z]+))?\)")
 
@@ -109,6 +106,8 @@ class Path:
     nodes: list[NodeInfo]
     edges: list[EdgeStep]
     pattern: str | None = None     # the pattern (or type-restricted query) that produced the path
+    shape: str | None = None       # interaction shape name (interaction_paths only)
+    kind: str | None = None        # direct / inference (interaction_paths only)
 
 
 @dataclass
@@ -165,22 +164,20 @@ def resolve(session, label: str, name: str) -> NodeRef:
     return NodeRef(label, keys[0])
 
 
-def parse_pattern(pattern: str) -> tuple[str, int, list[str], list[str | None]]:
-    """Validate a pattern; return (Cypher fragment, edge count, relationship types per step, intermediate labels)."""
-    steps, nodes, pos, parts, types_per_step, labels = [], [], 0, [], [], []
+def _tokens(pattern: str) -> tuple[list[tuple[bool, str, bool]], list[str | None]]:
+    """Split a pattern into steps (left arrow, types, right arrow) and intermediate labels, validating it."""
+    steps, labels, pos = [], [], 0
     while pos < len(pattern):
         m = STEP.match(pattern, pos)
         if not m:
             raise ValueError(f"pattern {pattern!r}: expected a relationship at position {pos}")
-        left, types, right = m.groups()
+        left, types, right = bool(m.group(1)), m.group(2), bool(m.group(3))
         if left and right:
             raise ValueError(f"pattern {pattern!r}: relationship with two directions")
         bad = set(types.split("|")) - set(TYPES)
         if bad:
             raise ValueError(f"pattern {pattern!r}: unknown relationship types {bad}")
-        i = len(steps)
-        steps.append(f"{'<' if left else ''}-[r{i}:{types}]-{'>' if right else ''}")
-        types_per_step.append(types)
+        steps.append((left, types, right))
         pos = m.end()
         if pos == len(pattern):
             break
@@ -189,16 +186,80 @@ def parse_pattern(pattern: str) -> tuple[str, int, list[str], list[str | None]]:
             raise ValueError(f"pattern {pattern!r}: expected a node at position {pos}")
         if n.group(1) and n.group(1) not in KEYS:
             raise ValueError(f"pattern {pattern!r}: unknown label {n.group(1)!r}")
-        nodes.append(f"(n{i}{':' + n.group(1) if n.group(1) else ''})")
         labels.append(n.group(1))
         pos = n.end()
-    if len(nodes) != len(steps) - 1:
+    if not steps or len(labels) != len(steps) - 1:
         raise ValueError(f"pattern {pattern!r} must start and end with a relationship")
-    for i, s in enumerate(steps):
-        parts.append(s)
-        if i < len(nodes):
-            parts.append(nodes[i])
-    return "".join(parts), len(steps), types_per_step, labels
+    return steps, labels
+
+
+def _render(steps, labels, named: bool) -> str:
+    parts = []
+    for i, (left, types, right) in enumerate(steps):
+        var = f"r{i}" if named else ""
+        parts.append(f"{'<' if left else ''}-[{var}:{types}]-{'>' if right else ''}")
+        if i < len(labels):
+            parts.append(f"({'n' + str(i) if named else ''}{':' + labels[i] if labels[i] else ''})")
+    return "".join(parts)
+
+
+def parse_pattern(pattern: str) -> tuple[str, int, list[str], list[str | None]]:
+    """Validate a pattern; return (Cypher fragment, edge count, relationship types per step, intermediate labels)."""
+    steps, labels = _tokens(pattern)
+    return _render(steps, labels, named=True), len(steps), [s[1] for s in steps], labels
+
+
+def reverse_pattern(pattern: str) -> str:
+    """The same pattern read from the other endpoint."""
+    steps, labels = _tokens(pattern)
+    return _render([(r, t, l) for l, t, r in reversed(steps)], list(reversed(labels)), named=False)
+
+
+@dataclass(frozen=True)
+class Shape:
+    name: str
+    kind: str
+    pattern: str                   # as written in the config
+    patterns: tuple[str, ...]      # pattern, plus its reverse when it is not its own mirror image
+
+
+def shape_violations(pattern: str, constraints: dict) -> list[str]:
+    """Reasons a pattern breaks the interaction-shape constraints ([] if it meets them)."""
+    steps, labels = _tokens(pattern)
+    types = [set(s[1].split("|")) for s in steps]
+    out = []
+    n_ddi = sum("INTERACTS_WITH" in ts for ts in types)
+    if n_ddi > constraints["max_interacts_with"]:
+        out.append(f"{n_ddi} INTERACTS_WITH edges > {constraints['max_interacts_with']}")
+    bad = set().union(*types) & set(constraints["forbidden_types"])
+    if bad:
+        out.append(f"forbidden relationship types {sorted(bad)}")
+    bad = set(labels) & set(constraints["forbidden_labels"])
+    if bad:
+        out.append(f"forbidden node labels {sorted(bad)}")
+    if constraints.get("intermediate_labels_required") and None in labels:
+        out.append("an intermediate node has no label")
+    return out
+
+
+def interaction_shapes(cfg: dict, include_disabled: bool = False) -> list[Shape]:
+    """Shapes from config/paths.yaml, after checking every listed shape against the constraints."""
+    sc = cfg["interaction_shapes"]
+    shapes, names = [], set()
+    for s in sc["shapes"]:
+        if s["name"] in names:
+            raise ValueError(f"duplicate shape name {s['name']!r}")
+        names.add(s["name"])
+        if s["kind"] not in ("direct", "inference"):
+            raise ValueError(f"shape {s['name']}: kind must be direct or inference")
+        why = shape_violations(s["pattern"], sc["constraints"])
+        if why:
+            raise ValueError(f"shape {s['name']} breaks the constraints: {'; '.join(why)}")
+        rev = reverse_pattern(s["pattern"])
+        pats = (s["pattern"],) if rev == s["pattern"] else (s["pattern"], rev)
+        if s["enabled"] or include_disabled:
+            shapes.append(Shape(s["name"], s["kind"], s["pattern"], pats))
+    return shapes
 
 
 _RETURN = """
@@ -291,6 +352,17 @@ def enumerate_paths(session, start: NodeRef, end: NodeRef, *, max_edges: int = 3
         out.queries.append(QueryReport(spec, len(recs), truncated, timed_out, round(time.time() - t0, 2)))
     _sort(out.paths)
     return out
+
+
+def interaction_paths(session, a: NodeRef, b: NodeRef, cfg: dict, *, max_paths: int = 10_000,
+                      timeout_s: float = 120, include_disabled: bool = False) -> PathSet:
+    """Paths between two drugs in the enabled interaction shapes, each tagged with its shape and kind."""
+    shapes = interaction_shapes(cfg, include_disabled)
+    by_pattern = {p: s for s in shapes for p in s.patterns}
+    ps = enumerate_paths(session, a, b, patterns=list(by_pattern), max_paths=max_paths, timeout_s=timeout_s)
+    for p in ps.paths:
+        p.shape, p.kind = by_pattern[p.pattern].name, by_pattern[p.pattern].kind
+    return ps
 
 
 def enumerate_all(session, pattern: str, label: str = "Drug") -> dict[tuple[str, str], list[Path]]:
@@ -392,16 +464,20 @@ def describe(p: Path) -> str:
         for e, a, b in zip(p.edges, p.nodes, p.nodes[1:]))
 
 
-def dedup_report(s, cfg: dict, patterns: list[str]) -> dict:
-    """How often de-duplication fires over every drug pair connected by one of `patterns`."""
-    pairs = defaultdict(list)
-    for pat in patterns:
-        t0 = time.time()
-        got = enumerate_all(s, pat)
-        log.info("graph-wide %s: %d paths over %d drug pairs (%.1fs)", pat, sum(map(len, got.values())), len(got),
-                 time.time() - t0)
-        for k, v in got.items():
-            pairs[k].extend(v)
+def dedup_report(s, cfg: dict) -> dict:
+    """How often de-duplication fires over every drug pair connected by an enabled interaction shape."""
+    pairs, patterns, per_shape = defaultdict(list), [], {}
+    for shape in interaction_shapes(cfg):
+        for pat in shape.patterns:
+            t0 = time.time()
+            got = enumerate_all(s, pat)
+            n = sum(map(len, got.values()))
+            log.info("graph-wide shape %s (%s) %s: %d paths over %d drug pairs (%.1fs)", shape.name, shape.kind, pat,
+                     n, len(got), time.time() - t0)
+            per_shape[pat] = {"shape": shape.name, "kind": shape.kind, "paths": n, "drug_pairs": len(got)}
+            patterns.append(pat)
+            for k, v in got.items():
+                pairs[k].extend(v)
     n_paths = sum(map(len, pairs.values()))
     fired, groups_after, removed, combos, examples = 0, 0, 0, Counter(), []
     for k, paths in sorted(pairs.items()):
@@ -416,7 +492,7 @@ def dedup_report(s, cfg: dict, patterns: list[str]) -> dict:
             if len(examples) < 5:
                 examples.append({"pair": [g.representative.nodes[0].name, g.representative.nodes[-1].name]}
                                 | g.to_dict())
-    rep = {"config": cfg["version"], "patterns": patterns, "drug_pairs": len(pairs), "paths_before": n_paths,
+    rep = {"config": cfg["version"], "patterns": patterns, "per_shape": per_shape, "drug_pairs": len(pairs), "paths_before": n_paths,
            "groups_after": groups_after, "paths_collapsed": removed, "pairs_where_dedup_fires": fired,
            "collapsed_group_shapes": dict(combos), "examples": examples}
     log.info("de-duplication: %d drug pairs, %d paths -> %d evidence groups; fires for %d pairs (%.1f%%), "
@@ -430,7 +506,9 @@ def dedup_report(s, cfg: dict, patterns: list[str]) -> dict:
 def main() -> None:
     start_logging(log)
     cfg = load_config()
-    log.info("config %s", cfg["version"])
+    shapes = interaction_shapes(cfg)
+    log.info("config %s; enabled interaction shapes: %s", cfg["version"],
+             [f"{x.name} ({x.kind}, {len(x.patterns)} orientation(s))" for x in shapes])
     out = {}
     spot = json.loads((KG / "validation.json").read_text(encoding="utf-8"))["spot_checks"]["two_hop_via_in_class"]
     expected = sorted({r["partner"] for r in spot})
@@ -441,7 +519,7 @@ def main() -> None:
         # 1. Class-mediated interaction paths (3 edges) to every drug Phase 3 found through CYP2C9 Substrates.
         found, cases = [], {}
         for name in expected:
-            ps = enumerate_paths(s, warfarin, resolve(s, "Drug", name), patterns=[DIRECT_DDI, CLASS_DDI])
+            ps = interaction_paths(s, warfarin, resolve(s, "Drug", name), cfg)
             check(ps)
             via = [p for p in ps.paths if p.edges_n == 3 and p.nodes[1].name == "CYP2C9 Substrates"]
             if via:
@@ -456,9 +534,11 @@ def main() -> None:
 
         # 2. Detail for one class-only partner and one with a direct edge; de-duplication on both.
         for name in ["rifapentine", "fluconazole"]:
-            ps = enumerate_paths(s, warfarin, resolve(s, "Drug", name), patterns=[DIRECT_DDI, CLASS_DDI])
+            ps = interaction_paths(s, warfarin, resolve(s, "Drug", name), cfg)
             check(ps)
-            show(ps, f"case 2 ({name}), patterns direct + class", n=8)
+            show(ps, f"case 2 ({name}), interaction shapes", n=8)
+            for p in ps.paths:
+                log.info("  shape %s (%s): %s", p.shape, p.kind, p.signature)
             groups = dedup(ps.paths, cfg)
             for g in groups:
                 log.info("  evidence group %s: %d member(s); representative %s", g.key, len(g.members),
@@ -469,11 +549,22 @@ def main() -> None:
                     "direct edge and its single-drug-class copy must collapse to the direct edge"
                 log.info("check: warfarin-fluconazole direct edge and class copy (same ddi row) collapse to one")
 
-        # 3. Same pair with types only (IN_CLASS, INTERACTS_WITH): shows which other 3-edge shapes appear.
-        ps = enumerate_paths(s, warfarin, resolve(s, "Drug", "rifapentine"), rel_types=["IN_CLASS", "INTERACTS_WITH"])
+        # 3. Same pair with types only (IN_CLASS, INTERACTS_WITH), and with the disabled candidates switched on:
+        #    what the shape list excludes.
+        rif = resolve(s, "Drug", "rifapentine")
+        ps = enumerate_paths(s, warfarin, rif, rel_types=["IN_CLASS", "INTERACTS_WITH"])
         check(ps)
-        show(ps, "case 3, rel_types IN_CLASS|INTERACTS_WITH", n=0)
+        show(ps, "case 3a, rel_types IN_CLASS|INTERACTS_WITH (no shape restriction)", n=0)
         out["warfarin_rifapentine_types"] = summary(ps)
+        ps = interaction_paths(s, warfarin, rif, cfg, include_disabled=True)
+        check(ps)
+        log.info("case 3b, all listed shapes incl. disabled: %s",
+                 dict(Counter(f"{p.shape} ({p.kind})" for p in ps.paths)))
+        out["warfarin_rifapentine_all_listed_shapes"] = dict(Counter(p.shape for p in ps.paths))
+        a_rev = interaction_paths(s, rif, warfarin, cfg, include_disabled=True)
+        assert sorted(sorted(e.core["edge_id"] for e in p.edges) for p in ps.paths) == \
+               sorted(sorted(e.core["edge_id"] for e in p.edges) for p in a_rev.paths), "result depends on order"
+        log.info("check: same paths whichever drug is given first (incl. asymmetric class_analogy)")
 
         # 4. Parallel sources: warfarin -> Haemorrhage, 1 edge, every type (SIDER CAUSES and FAERS REPORTED_WITH).
         ps = enumerate_paths(s, warfarin, NodeRef("Reaction", "haemorrhage"), max_edges=1)
@@ -498,9 +589,15 @@ def main() -> None:
             except ValueError:
                 pass
         log.info("check: pattern parser rejects 4 malformed patterns")
+        c = cfg["interaction_shapes"]["constraints"]
+        for bad in ["-[:REPORTED_WITH]->(:Reaction)<-[:REPORTED_WITH]-", "-[:CAUSES]->(:Reaction)<-[:REPORTED_WITH]-",
+                    "-[:INTERACTS_WITH]-(:Drug)-[:INTERACTS_WITH]-", "-[:IN_CLASS]->()<-[:IN_CLASS]-",
+                    "-[:IN_CLASS|INTERACTS_WITH]->(:DrugClass)-[:INTERACTS_WITH]-"]:
+            assert shape_violations(bad, c), f"constraints accepted {bad!r}"
+        log.info("check: constraints reject drug-reaction-drug, two INTERACTS_WITH edges and unlabelled nodes")
 
-        # 7. How often de-duplication fires, graph-wide.
-        rep = dedup_report(s, cfg, [DIRECT_DDI, CLASS_DDI])
+        # 7. How often de-duplication fires, graph-wide, over the enabled interaction shapes.
+        rep = dedup_report(s, cfg)
 
     (KG / "paths_examples.json").write_text(json.dumps(out, indent=2, default=str), encoding="utf-8")
     (KG / "path_dedup.json").write_text(json.dumps(rep, indent=2, default=str), encoding="utf-8")

@@ -23,3 +23,39 @@ evidence_identity:
   # Membership of a DrugClass with is_group = 0 (a class that is one drug, e.g. the DrugCentral DDI class
   # "warfarin") asserts nothing beyond the drug itself, so it contributes no identifier.
   in_class_single_drug_is_identity: true
+
+# ---------------------------------------------------------------------------------------------------------
+# Interaction reasoning shapes (step 4.4): which paths between two drugs count as evidence that they
+# interact. paths.py checks every listed shape (enabled or not) against `constraints` when it loads this
+# file and refuses the config if one breaks them. A shape that is not its own mirror image is also run
+# reversed, so the result does not depend on which drug is given first.
+#   kind: direct     the source asserts the interaction between these two drugs
+#         inference  the interaction is inferred (e.g. from a class-level assertion)
+interaction_shapes:
+  constraints:
+    max_interacts_with: 1                       # at most one INTERACTS_WITH edge per path
+    forbidden_types: [CAUSES, REPORTED_WITH]    # a shared adverse event is not interaction evidence:
+    forbidden_labels: [Reaction]                #   no drug -> reaction -> drug routes
+    intermediate_labels_required: true          # every intermediate node names its label
+  shapes:
+    - name: direct
+      kind: direct
+      enabled: true
+      pattern: "-[:INTERACTS_WITH]-"
+    - name: class_mediated
+      kind: inference
+      enabled: true
+      pattern: "-[:IN_CLASS]->(:DrugClass)-[:INTERACTS_WITH]-(:DrugClass)<-[:IN_CLASS]-"
+    # Candidates, disabled until decided. Both meet the constraints.
+    - name: class_analogy
+      kind: inference
+      enabled: false
+      # A shares a class with X, and X interacts with B. Classes include broad MeSH actions (e.g.
+      # Anti-Bacterial Agents), so shared membership often says nothing about the interaction.
+      pattern: "-[:IN_CLASS]->(:DrugClass)<-[:IN_CLASS]-(:Drug)-[:INTERACTS_WITH]-"
+    - name: shared_target
+      kind: inference
+      enabled: false
+      # A and B have activity at the same target (e.g. a CYP enzyme). DrugCentral CYP rows are binding or
+      # activity records, not metabolism, and substrate / inhibitor roles are not recorded.
+      pattern: "-[:TARGETS]->(:Target)<-[:TARGETS]-"
