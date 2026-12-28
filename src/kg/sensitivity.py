@@ -7,8 +7,8 @@ and measures how the claim rankings of scoring.py and the ablation conclusions c
 
   one-at-a-time  each parameter over evenly spaced points of its range, the others at baseline
   joint          all parameters drawn together, uniformly over the ranges (seeded), with every curated
-                 source weight above the FAERS weight and the values of each rule table in their
-                 baseline order (keep_order_within)
+                 effective source weight (w_source x recency) above the FAERS one (ranking_constraint)
+                 and the values of each rule table in their baseline order (keep_order_within)
 
 For every setting, c(e) is recomputed in memory (EdgeModel: evidence strength from the stored rule,
 recency from the source date, flags, absence rule from the FAERS inputs) with the same rules as
@@ -204,13 +204,30 @@ def ranks(x: np.ndarray, idx: np.ndarray) -> np.ndarray:
 
 # ---------------------------------------------------------------- main -------------------------------------------
 
-def settings(scfg: dict, ccfg: dict) -> list[dict]:
+def admissible(scfg: dict, ccfg: dict, vals: dict, ages: dict[str, float]) -> bool:
+    """Whether a setting keeps the evidence ranking (config ranking_constraint: effective, raw or none)."""
+    mode = scfg["ranking_constraint"]
+    if mode == "none":
+        return True
+    cfg = copy.deepcopy(ccfg)
+    for p, v in vals.items():
+        set_param(cfg, p, v)
+    if mode == "raw":
+        cfg["recency"]["floor"], cfg["recency"]["half_life_years"] = 1.0, 1.0   # recency 1 for every source
+    elif mode != "effective":
+        raise SystemExit(f"unknown ranking_constraint {mode!r}")
+    return not C.ranking_violations(cfg, ages)
+
+
+def settings(scfg: dict, ccfg: dict, ages: dict[str, float]) -> list[dict]:
     rng = np.random.default_rng(scfg["seed"])
     params = scfg["parameters"]
     out = [{"kind": "baseline", "param": None, "values": {}}]
     for p, (lo, hi) in params.items():
         for v in np.linspace(lo, hi, scfg["one_at_a_time_points"]):
             out.append({"kind": "one_at_a_time", "param": p, "values": {p: round(float(v), 6)}})
+    for st in out:
+        st["admissible"] = admissible(scfg, ccfg, st["values"], ages)
     n, tries = 0, 0
     while n < scfg["joint_samples"]:
         tries += 1
@@ -222,15 +239,14 @@ def settings(scfg: dict, ccfg: dict) -> list[dict]:
             ps_sorted = sorted(ps, key=lambda p: -get_param(ccfg, p))
             for p, v in zip(ps_sorted, sorted((vals[p] for p in ps), reverse=True)):
                 vals[p] = v
-        if scfg.get("constraint_curated_above_faers"):
-            w = {k.split(".")[1]: v for k, v in vals.items() if k.startswith("w_source.")}
-            full = {s: w.get(s, ccfg["w_source"][s]) for s in ("DrugCentral", "SIDER", "FAERS")}
-            if not min(full["DrugCentral"], full["SIDER"]) > full["FAERS"]:
-                continue
-        out.append({"kind": "joint", "param": None, "values": vals})
+        if not admissible(scfg, ccfg, vals, ages):
+            continue
+        out.append({"kind": "joint", "param": None, "values": vals, "admissible": True})
         n += 1
-    log.info("settings: 1 baseline, %d one-at-a-time, %d joint (%d draws, %d rejected by the ranking constraint)",
-             len(params) * scfg["one_at_a_time_points"], n, tries, tries - n)
+    oat = [st for st in out if st["kind"] == "one_at_a_time"]
+    log.info("settings: 1 baseline (admissible: %s), %d one-at-a-time (%d admissible), %d joint (%d draws, %d rejected "
+             "by the %s ranking constraint)", out[0]["admissible"], len(oat), sum(st["admissible"] for st in oat), n,
+             tries, tries - n, scfg["ranking_constraint"])
     return out
 
 
@@ -281,13 +297,22 @@ def main() -> None:
 
     rows, top_ranks = [], {f: [] for f in tables}
     t0 = time.time()
-    all_settings = settings(scfg, ccfg)
+    ages = {}
+    for src, idx in model.sources.items():
+        a = np.unique(model.age[idx])
+        if len(a) != 1:
+            raise SystemExit(f"{src}: edges with different source dates")
+        ages[src] = float(a[0])
+    log.info("effective source weights at baseline: %s; ranking violations: %s",
+             {s: round(v, 4) for s, v in C.effective_weights(ccfg, ages).items()}, C.ranking_violations(ccfg, ages))
+    all_settings = settings(scfg, ccfg, ages)
     for i, st in enumerate(all_settings):
         cfg = copy.deepcopy(ccfg)
         for p, v in st["values"].items():
             set_param(cfg, p, v)
         c = model.conf(cfg)
-        row = {"setting": i, "kind": st["kind"], "param": st["param"]} | {f"value:{p}": v for p, v in st["values"].items()}
+        row = ({"setting": i, "kind": st["kind"], "param": st["param"], "admissible": st["admissible"]}
+               | {f"value:{p}": v for p, v in st["values"].items()})
         for f, t in tables.items():
             sc = t.score(c)
             for m, v in compare(base[f], sc, ks).items():
@@ -310,10 +335,14 @@ def main() -> None:
            "claims": {f: int((base[f] > 0).sum()) for f in tables}, "one_at_a_time": {}, "joint": {},
            "top20_rank_range": {}, "ablations": {}}
     metrics = ["spearman"] + [f"jaccard@{k}" for k in ks]
-    oat = R[R.kind == "one_at_a_time"]
+    oat = R[(R.kind == "one_at_a_time") & R.admissible]
+    rep["baseline_admissible"] = bool(R.admissible.iloc[0])
+    rep["one_at_a_time_admissible"] = {p: f"{int(g.admissible.sum())} / {len(g)}"
+                                       for p, g in R[R.kind == "one_at_a_time"].groupby("param", sort=False)}
     for p in scfg["parameters"]:
         g = oat[oat.param == p]
-        rep["one_at_a_time"][p] = {f: {m: round(float(g[f"{f}:{m}"].min()), 4) for m in metrics} for f in tables}
+        rep["one_at_a_time"][p] = ({f: {m: round(float(g[f"{f}:{m}"].min()), 4) for m in metrics} for f in tables}
+                                   if len(g) else None)
     joint = R[R.kind == "joint"]
     for f in tables:
         rep["joint"][f] = {m: {"min": round(float(joint[f"{f}:{m}"].min()), 4),
@@ -327,24 +356,28 @@ def main() -> None:
              "median_rank": float(np.median(rk[1:, n]))}
             for n, (j, r) in enumerate(zip(top_idx[f], t.itertuples()))]
         if f in abl:
-            b0 = R.iloc[0]
+            b0, RA = R.iloc[0], R[R.admissible]           # ranges and order over admissible settings only
             eff = {a: {"baseline_effect@100": round(float(b0[f"{f}:{a}:effect@100"]), 4),
                        "baseline_spearman": round(float(b0[f"{f}:{a}:spearman"]), 4),
-                       "effect@100_range": [round(float(R[f"{f}:{a}:effect@100"].min()), 4),
-                                            round(float(R[f"{f}:{a}:effect@100"].max()), 4)],
-                       "spearman_range": [round(float(R[f"{f}:{a}:spearman"].min()), 4),
-                                          round(float(R[f"{f}:{a}:spearman"].max()), 4)]} for a in abl[f]}
+                       "effect@100_range": [round(float(RA[f"{f}:{a}:effect@100"].min()), 4),
+                                            round(float(RA[f"{f}:{a}:effect@100"].max()), 4)],
+                       "spearman_range": [round(float(RA[f"{f}:{a}:spearman"].min()), 4),
+                                          round(float(RA[f"{f}:{a}:spearman"].max()), 4)]} for a in abl[f]}
             order0 = sorted(abl[f], key=lambda a: -b0[f"{f}:{a}:effect@100"])
-            same = R.apply(lambda r: sorted(abl[f], key=lambda a: -r[f"{f}:{a}:effect@100"]) == order0, axis=1)
+            same = RA.apply(lambda r: sorted(abl[f], key=lambda a: -r[f"{f}:{a}:effect@100"]) == order0, axis=1)
             rep["ablations"][f] = {"effects": eff, "baseline_order_by_effect": order0,
-                                   "settings_with_baseline_order": f"{int(same.sum())} / {len(R)}"}
+                                   "settings_with_baseline_order": f"{int(same.sum())} / {len(RA)} admissible"}
 
     # ---------------- log
     for f in tables:
         log.info("%s (%d claims with score > 0)", f, rep["claims"][f])
         for p in scfg["parameters"]:
-            v = rep["one_at_a_time"][p][f]
-            log.info("    OAT %-56s min spearman %.4f  min jaccard %s", p, v["spearman"],
+            v = rep["one_at_a_time"][p] and rep["one_at_a_time"][p][f]
+            if not v:
+                log.info("    OAT %-56s no admissible point", p)
+                continue
+            log.info("    OAT %-56s (%s admissible) min spearman %.4f  min jaccard %s", p,
+                     rep["one_at_a_time_admissible"][p], v["spearman"],
                      "  ".join(f"@{k} {v[f'jaccard@{k}']:.3f}" for k in ks))
         j = rep["joint"][f]
         log.info("    joint: spearman min %.4f p05 %.4f median %.4f; %s", j["spearman"]["min"], j["spearman"]["p05"],

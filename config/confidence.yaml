@@ -17,6 +17,16 @@ w_source:
   SIDER: 0.8
   FAERS: 0.5
 
+# Evidence ranking (CLAUDE.md: FDA label > curated > FAERS signal), checked on the EFFECTIVE source weight
+# w_source x recency, the value that enters c(e), not on w_source alone (decision 2026-12-28). Every source
+# in a tier must weigh strictly more than every source in a lower tier; sources without edges are skipped.
+# Raw weights can satisfy the ranking while recency reverses it: at provisional-2026-12-28.3, SIDER
+# 0.8 x 0.5 (floor) = 0.40 < FAERS 0.5 x 0.989 = 0.49. confidence.py checks the configured values;
+# sensitivity.py excludes settings that break it.
+evidence_ranking:
+  tiers: [["FDA label"], [DrugCentral, SIDER], [FAERS]]
+  on_violation: warn     # warn (log, continue) or error (stop). warn while the baseline is undecided.
+
 # Recency: exponential decay on the edge's source_date, with a floor so that curated facts that nothing
 # has superseded are not erased by age alone.  recency = max(floor, 0.5 ** (age_years / half_life_years))
 recency:

@@ -130,6 +130,21 @@ def absence_factor(rule, cfg: dict) -> np.ndarray:
                     np.where(rule == "faers_exact_zero", float(ab["faers_exact_zero"]["factor"]), 1.0))
 
 
+def effective_weights(cfg: dict, ages: dict[str, float]) -> dict[str, float]:
+    """w_source x recency per source, for sources whose edges all have one age (years)."""
+    rc = cfg["recency"]
+    return {s: float(cfg["w_source"][s]) * max(float(rc["floor"]), 0.5 ** (a / float(rc["half_life_years"])))
+            for s, a in ages.items()}
+
+
+def ranking_violations(cfg: dict, ages: dict[str, float]) -> list[str]:
+    """Pairs of sources that break config evidence_ranking on the effective weight (empty: ranking holds)."""
+    eff = effective_weights(cfg, ages)
+    tiers = [[s for s in t if s in eff] for t in cfg["evidence_ranking"]["tiers"]]
+    return [f"{a} {eff[a]:.3f} <= {b} {eff[b]:.3f}" for i, hi in enumerate(tiers) for lo in tiers[i + 1:]
+            for a in hi for b in lo if not eff[a] > eff[b]]
+
+
 def zero_pairs() -> pd.DataFrame:
     z = pd.read_parquet(KG / "faers_zero_pairs.parquet")
     z["zero_expected"] = z.n_drug * z.n_reaction / z.n_total
@@ -148,6 +163,7 @@ def main() -> None:
     if "REPORTED_WITH" in ab_types:
         raise SystemExit("absence evidence cannot apply to REPORTED_WITH itself")
     zeros = zero_pairs()
+    ages = {}
     with driver() as d, d.session() as s:
         for rel in TYPES:
             for src in [r["s"] for r in s.run(f"MATCH ()-[e:{rel}]->() RETURN DISTINCT e.source AS s")]:
@@ -166,6 +182,9 @@ def main() -> None:
                 if df.edge_id.duplicated().any():
                     raise SystemExit(f"{rel} {src}: duplicate rows per edge")
                 age = df.source_date.map(lambda x: (ref - date.fromisoformat(x)).days / 365.25)
+                if age.nunique() == 1:
+                    if ages.setdefault(src, float(age.iloc[0])) != float(age.iloc[0]):
+                        raise SystemExit(f"{src}: edges of different types have different source dates")
                 df["recency"] = np.maximum(floor, 0.5 ** (age / hl))
                 df["w_source"] = float(cfg["w_source"][src])
                 df["evidence_strength"], df["evidence_rule"] = evidence(rel, src, df, cfg["evidence_strength"])
@@ -205,6 +224,16 @@ def main() -> None:
                          c.quantile(.9), c.min(), c.max())
         left = s.run("MATCH ()-[e]->() WHERE e.confidence IS NULL RETURN count(e) AS n").single()["n"]
     log.info("edges without confidence after the run: %d", left)
+    eff = effective_weights(cfg, ages)
+    bad = ranking_violations(cfg, ages)
+    log.info("effective source weights (w_source x recency): %s", {s: round(v, 4) for s, v in eff.items()})
+    if bad:
+        msg = f"evidence ranking broken on w_source x recency: {bad}"
+        if cfg["evidence_ranking"]["on_violation"] == "error":
+            raise SystemExit(msg)
+        log.warning(msg)
+    else:
+        log.info("evidence ranking holds on w_source x recency")
 
 
 if __name__ == "__main__":

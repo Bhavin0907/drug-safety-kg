@@ -6,7 +6,7 @@
 # Keys are dotted paths into config/confidence.yaml; values are [low, high]. The baseline is the value
 # in config/confidence.yaml.
 
-version: sensitivity-2026-12-28.2   # .2: exact-zero threshold, evidence strengths, recency, source cap
+version: sensitivity-2026-12-28.3   # .3: ranking constraint on w_source x recency; .2: strengths, recency, cap
 seed: 20261228
 
 parameters:
@@ -45,7 +45,11 @@ parameters:
 
 one_at_a_time_points: 7      # evenly spaced over each range, endpoints included; others at baseline
 joint_samples: 300           # all parameters drawn together, uniformly over the ranges (seeded)
-constraint_curated_above_faers: true   # joint samples: min(DrugCentral, SIDER) > FAERS (CLAUDE.md ranking)
+# Evidence-ranking constraint (config/confidence.yaml evidence_ranking). effective: on w_source x recency,
+# the value in c(e) (decision 2026-12-28); raw: on w_source only (sensitivity-2026-12-28.2 and earlier,
+# which let recency reverse the ranking); none. Joint draws that break it are rejected; baseline and
+# one-at-a-time settings are kept but marked, and summarised over admissible settings only.
+ranking_constraint: effective
 keep_order_within:           # joint samples: the values of each rule table keep their baseline order
   - evidence_strength.DrugCentral_INTERACTS_WITH
   - evidence_strength.SIDER_CAUSES
