@@ -21,11 +21,20 @@
 # regimen. Confirming or ruling out a cluster needs report-level data (FAERS case IDs and report sources),
 # which this project does not download. Hence "suspected".
 
-version: report-cluster-2026-12-28
+version: report-cluster-2026-12-28.2   # .2: adds the two_drug_cooccurrence flag
 
 min_reaction_reports: 100      # n_reaction: below this a few reports already force co-listing
 min_forced_fraction: 0.2       # forced co-listing of a drug pair >= this share of the term's reports
 min_drugs: 3                   # drugs on the term with a qualifying partner. With 2, 12 of the 13 terms are
                                # standard two-drug regimens (tacrolimus + mycophenolate on transplant terms,
-                               # sugammadex + rocuronium); the 13th (omeprazole + esomeprazole) is missed.
+                               # sugammadex + rocuronium); the 13th (omeprazole + esomeprazole) would be
+                               # missed. Those terms get the separate flag below instead.
 exclude_same_combination_product: true   # partners that are ingredients of one RxNorm MIN co-occur by design
+
+# Separate flag, separate name (decision 2026-12-28), so Phase 4 can weight the two apart. Terms whose
+# qualifying pairs involve fewer than min_drugs drugs (in practice one pair) are not report_cluster_suspected;
+# their two drugs' REPORTED_WITH edges on the term get two_drug_cooccurrence instead. Same thresholds as
+# above. 12 of the 13 such terms at report-cluster-2026-12-28.2 are standard regimens (tacrolimus +
+# mycophenolate, sugammadex + rocuronium); omeprazole + esomeprazole (nephrogenic anaemia) is not. A regimen
+# and a two-drug report series cannot be told apart from counts, so the same LIMITATION applies. The two flags never fall on the same term.
+two_drug_cooccurrence: true
