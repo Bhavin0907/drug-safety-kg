@@ -15,8 +15,8 @@ IC025 > 0 is the WHO-UMC signal criterion. All inputs are the counts already on 
 (a, n_drug, n_reaction, n_total), read from the graph, so the values always match the edges. IC is
 defined for every edge (a >= 1), including those below the ROR's minimum of 3 reports and those with an
 empty cell, because the shrinkage is what makes small counts usable. Nothing else on the edge changes:
-ROR, PRR, evidence_status and confidence are kept as they are; confidence does not use IC (Phase 4
-decides whether it should).
+ROR, PRR and evidence_status (which stays ROR-based) are kept as they are. Since step 4.5 the FAERS
+evidence strength in confidence.py is computed from IC025; re-run confidence.py after this script.
 
 Written to every REPORTED_WITH edge: ic_expected, ic, ic025, ic975, ic_method.
 Report (log and data/processed/kg/shrinkage.json): IC025 > 0 against ROR lower bound > 1; Spearman

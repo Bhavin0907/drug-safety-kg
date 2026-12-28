@@ -5,7 +5,7 @@
 # writes w_source, evidence_strength, recency and confidence as separate properties on every edge, so
 # changing a value here and re-running that script updates the graph without reloading any data.
 
-version: provisional-2026-12-24
+version: provisional-2026-12-28   # 2026-12-28: FAERS evidence strength from IC025 (step 4.5)
 
 # Reliability of the source as a whole (CLAUDE.md evidence ranking: FDA label > curated > FAERS signal).
 w_source:
@@ -24,11 +24,22 @@ recency:
 # Evidence strength in [0, 1], computed from the source's own evidence fields on the edge.
 evidence_strength:
   FAERS:
-    # Normalised function of the lower 95% bound of the ROR, so a wide interval on few reports scores low:
-    #   lower bound L <= 1 -> 0;  L > 1 -> 1 - 1 / L   (L = 2 -> 0.5, L = 5 -> 0.8, L = 10 -> 0.9)
-    function: one_minus_inverse_ror_lower
-    below_min_reports: 0.0   # fewer than min_reports reports: no ROR, no evidence of disproportionality
-    zero_cell: 0.0           # ROR undefined because a cell of the 2x2 table is empty
+    # function selects the statistic (both are stored on every REPORTED_WITH edge):
+    #
+    # one_minus_inverse_ic025_ratio (in use since provisional-2026-12-28, Phase 4 step 4.5)
+    #   IC025 is the lower 95% credibility bound of the shrunk observed-to-expected ratio on the log2 scale
+    #   (src/kg/shrinkage.py), so 2**IC025 is that ratio's lower bound. The rule is the ROR rule below
+    #   applied to the shrunk ratio:
+    #     IC025 <= 0 -> 0;  IC025 > 0 -> 1 - 2**(-IC025)   (IC025 = 1 -> 0.5, 2 -> 0.75, 3.32 -> 0.9)
+    #   IC is defined for every edge, so no special cases: pairs with 1-2 reports never reach IC025 > 0,
+    #   and the 18 pairs whose ROR is undefined (empty cell c) are scored like any other pair.
+    #
+    # one_minus_inverse_ror_lower (Phase 3, kept for the comparison and the ablation)
+    #   lower 95% bound L of the ROR: L <= 1 -> 0;  L > 1 -> 1 - 1 / L   (L = 2 -> 0.5, 5 -> 0.8, 10 -> 0.9);
+    #   below_min_reports and zero_cell give the value for edges without an ROR.
+    function: one_minus_inverse_ic025_ratio
+    below_min_reports: 0.0   # ROR rule only
+    zero_cell: 0.0           # ROR rule only
   DrugCentral_INTERACTS_WITH:   # by DrugCentral risk level (ddi_risk)
     Contraindicated: 1.0
     Avoid combination: 0.9

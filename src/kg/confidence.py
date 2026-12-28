@@ -1,5 +1,8 @@
 """Phase 3, step 3.5: edge confidence c(e) = w_source x evidence_strength x recency.
 
+Phase 4, step 4.5: FAERS evidence strength comes from IC025 (config: evidence_strength.FAERS.function);
+the Phase 3 ROR rule stays selectable. Run after shrinkage.py.
+
 Parameters come only from config/confidence.yaml (provisional until Phase 4). For every relationship,
 the script reads the source's own evidence fields from the graph, computes the three components and
 writes them back as separate properties, with their product:
@@ -24,7 +27,7 @@ from src.kg.common import driver, write
 log = get_logger("kg_confidence")
 CONFIG = REPO_ROOT / "config" / "confidence.yaml"
 READ = {
-    "REPORTED_WITH": "e.ror_ci_low AS ror_ci_low, e.stats_status AS stats_status",
+    "REPORTED_WITH": "e.ror_ci_low AS ror_ci_low, e.stats_status AS stats_status, e.ic025 AS ic025",
     "INTERACTS_WITH": "e.ddi_risk AS ddi_risk",
     "TARGETS": "e.is_moa AS is_moa, e.has_measured_value AS has_measured_value",
     "CAUSES": "e.freq_desc AS freq_desc, e.freq_lower AS freq_lower, e.freq_upper AS freq_upper, "
@@ -50,6 +53,14 @@ def sider_rule(r) -> str:
 def evidence(rel: str, src: str, df: pd.DataFrame, es: dict) -> tuple[pd.Series, pd.Series]:
     if rel == "REPORTED_WITH" and src == "FAERS":
         cfg = es["FAERS"]
+        if cfg["function"] == "one_minus_inverse_ic025_ratio":
+            if df.ic025.isna().any():
+                raise SystemExit("REPORTED_WITH edges without ic025: run shrinkage.py first")
+            ic = df.ic025.astype(float)
+            v = np.where(ic > 0, 1 - np.exp2(-ic), 0.0)
+            return pd.Series(v, index=df.index), pd.Series(np.where(ic > 0, "ic025_gt_0", "ic025_le_0"), index=df.index)
+        if cfg["function"] != "one_minus_inverse_ror_lower":
+            raise SystemExit(f"unknown FAERS function {cfg['function']!r}")
         L = df.ror_ci_low.astype(float)
         v = np.where(df.stats_status == "below_min_reports", cfg["below_min_reports"],
             np.where(df.stats_status == "zero_cell", cfg["zero_cell"],
