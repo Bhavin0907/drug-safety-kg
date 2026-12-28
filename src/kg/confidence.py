@@ -96,17 +96,19 @@ def evidence(rel: str, src: str, df: pd.DataFrame, es: dict) -> tuple[pd.Series,
     return pd.Series(es["default"], index=df.index), pd.Series("default", index=df.index)
 
 
-def flag_factor(df: pd.DataFrame, rel: str, cfg: dict) -> tuple[np.ndarray, list[list[str]]]:
-    """Product of the configured penalty of every flag that is true on the edge, and the flags applied."""
+def flag_factor(df: pd.DataFrame, rel: str, cfg: dict, rules: bool = True) -> tuple[np.ndarray, list[list[str]] | None]:
+    """Product of the configured penalty of every flag that is true on the edge, and the flags applied
+    (None when rules=False, for speed in sensitivity.py)."""
     pen = cfg.get("flag_penalties", {}).get(rel, {})
-    f, applied = np.ones(len(df)), [[] for _ in range(len(df))]
+    f, applied = np.ones(len(df)), ([[] for _ in range(len(df))] if rules else None)
     for name, v in pen.items():
         if name not in df or df[name].isna().any():
             raise SystemExit(f"{rel}: flag {name!r} missing on some edges; run the script that sets it first")
         m = df[name].astype(bool).to_numpy()
         f = f * np.where(m, float(v), 1.0)
-        for i in np.flatnonzero(m):
-            applied[i].append(name)
+        if rules:
+            for i in np.flatnonzero(m):
+                applied[i].append(name)
     return f, applied
 
 

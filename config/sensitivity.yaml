@@ -1,0 +1,38 @@
+# Sensitivity analysis of the provisional confidence parameters (Phase 4, step 4.9; Novelty 2).
+# Read by src/kg/sensitivity.py. Decision 2026-12-28: source weights are NOT calibrated; instead each is
+# varied over a plausible range and the effect on claim rankings and on ablation conclusions is reported.
+# Stable rankings are the defence of the provisional values; unstable rankings are a finding.
+#
+# Keys are dotted paths into config/confidence.yaml; values are [low, high]. The baseline is the value
+# in config/confidence.yaml.
+
+version: sensitivity-2026-12-28
+seed: 20261228
+
+parameters:
+  # source reliability: about +-0.2 around the baseline, both curated sources above FAERS (constraint below)
+  w_source.DrugCentral: [0.7, 1.0]
+  w_source.SIDER: [0.6, 1.0]
+  w_source.FAERS: [0.2, 0.7]
+  # flag penalties: from near-exclusion (0.1) to ignoring the flag (1.0)
+  flag_penalties.REPORTED_WITH.term_flagged: [0.1, 1.0]
+  flag_penalties.REPORTED_WITH.report_cluster_suspected: [0.1, 1.0]
+  flag_penalties.REPORTED_WITH.two_drug_cooccurrence: [0.1, 1.0]
+  flag_penalties.CONTRAINDICATED_IN.combination_carryover: [0.1, 1.0]
+  flag_penalties.CONTRAINDICATED_IN.indication_overlap: [0.1, 1.0]
+  # absence evidence is weak by decision: from a 30% reduction to none
+  absence_evidence.faers_no_disproportionality.factor: [0.7, 1.0]
+  absence_evidence.faers_exact_zero.factor: [0.7, 1.0]
+
+one_at_a_time_points: 7      # evenly spaced over each range, endpoints included; others at baseline
+joint_samples: 300           # all parameters drawn together, uniformly over the ranges (seeded)
+constraint_curated_above_faers: true   # joint samples: min(DrugCentral, SIDER) > FAERS (CLAUDE.md ranking)
+
+top_k: [20, 100, 1000]       # top-k sets include every claim tied with the k-th score
+
+# Ablations re-run at every setting: does each conclusion (how much the component changes the ranking)
+# hold across the parameter ranges? Effect = 1 - Jaccard of the top-100 sets, and Spearman correlation.
+ablations:
+  interaction: [no_dedup, best_path_only]
+  adverse_reaction: [best_path_only, no_flags, no_absence, ror_evidence]
+  contraindication: [no_dedup, no_flags]
