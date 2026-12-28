@@ -46,7 +46,11 @@ interaction_shapes:
       kind: inference
       enabled: true
       pattern: "-[:IN_CLASS]->(:DrugClass)-[:INTERACTS_WITH]-(:DrugClass)<-[:IN_CLASS]-"
-    # Candidates, disabled until decided. Both meet the constraints.
+    # Considered and EXCLUDED (decision 2026-12-28; kept here so the decision is visible and reversible).
+    # Both meet the constraints. Reason: class membership and shared targets predict an interaction only
+    # when they ARE the mechanism (e.g. both drugs are CYP3A4 substrates and one inhibits CYP3A4), and the
+    # path does not establish that. The class-mediated shape above differs: there the source asserts the
+    # interaction at class level, so the path carries an interaction claim; these two shapes do not.
     - name: class_analogy
       kind: inference
       enabled: false
