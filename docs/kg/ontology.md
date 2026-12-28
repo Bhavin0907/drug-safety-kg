@@ -21,7 +21,7 @@
 
 ## Relationships
 
-Common properties on every relationship: `edge_id`, `source`, `source_version`, `source_date` (Neo4j date), `source_date_basis`, `source_ref`, `evidence_class` (CLAUDE.md ranking: `regulatory_label`, `curated`, `disproportionality_signal`, `text_mined`), `extraction_method` (`curated`, `count_query`, later `text_mined`). Step 3.5 adds `w_source`, `evidence_strength`, `recency` and `confidence`.
+Common properties on every relationship: `edge_id`, `source`, `source_version`, `source_date` (Neo4j date), `source_date_basis`, `source_ref`, `evidence_class` (CLAUDE.md ranking: `regulatory_label`, `curated`, `disproportionality_signal`, `text_mined`), `extraction_method` (`curated`, `count_query`, later `text_mined`). Step 3.5 adds `w_source`, `evidence_strength`, `evidence_rule`, `recency`, `confidence` and `confidence_params`; Phase 4 step 4.7 adds `flag_factor`, `flag_rule`, `absence_factor`, `absence_rule` and `absence_ref`, with `confidence` = `w_source` × `evidence_strength` × `recency` × `flag_factor` × `absence_factor` (`config/confidence.yaml`).
 
 | Type | Pattern | Source (now) | Source evidence fields |
 |---|---|---|---|

@@ -1,11 +1,14 @@
-# Edge confidence c(e) = w_source x evidence_strength x recency   (Phase 3, step 3.5; Novelty 2 input)
+# Edge confidence (Phase 3 step 3.5; Phase 4 steps 4.5, 4.7; Novelty 2 input)
+#   c(e) = w_source x evidence_strength x recency x flag_factor x absence_factor
 #
 # PROVISIONAL DEFAULTS. Every number in this file is a starting value chosen before any calibration.
 # They are to be calibrated in Phase 4 and are not findings. src/kg/confidence.py reads this file and
 # writes w_source, evidence_strength, recency and confidence as separate properties on every edge, so
 # changing a value here and re-running that script updates the graph without reloading any data.
 
-version: provisional-2026-12-28   # 2026-12-28: FAERS evidence strength from IC025 (step 4.5)
+version: provisional-2026-12-28.2   # .2: flag penalties and absence evidence (step 4.7); IC025 since step 4.5
+# Source weights and the factors below stay PROVISIONAL (decision 2026-12-28): they are not calibrated;
+# src/kg/sensitivity.py varies them over the ranges in config/sensitivity.yaml instead.
 
 # Reliability of the source as a whole (CLAUDE.md evidence ranking: FDA label > curated > FAERS signal).
 w_source:
@@ -67,3 +70,33 @@ evidence_strength:
   # CONTRAINDICATED_IN, IN_CLASS; SIDER INDICATED_FOR) get this neutral value, so their confidence is
   # w_source x recency. Phase 4 may add rules (e.g. approved vs off-label indications).
   default: 1.0
+
+# Data-quality flags (Phase 3 step 3.7, Phase 4 step 4.6): one multiplicative factor per flag, applied
+# when the edge's boolean flag property is true (1.0 = no penalty). Flags never remove an edge. An edge
+# with several flags gets the product. A flag listed here must exist on every edge of that type, or
+# confidence.py stops. Values are provisional and are varied in the sensitivity analysis.
+flag_penalties:
+  REPORTED_WITH:
+    term_flagged: 0.5              # term is not an adverse reaction (indication, device, procedure, test...)
+    report_cluster_suspected: 0.5  # counts concentrated in a multi-drug group; no single drug attributable
+    two_drug_cooccurrence: 0.8     # one drug pair co-listed (usually a regimen); attribution split in two
+  CONTRAINDICATED_IN:
+    combination_carryover: 0.5     # contraindication likely carried over from a combination product
+    indication_overlap: 0.5        # contraindication is also an indication of the same drug
+
+# Absence evidence (decision 2026-12-28). FAERS evidence that a drug-reaction pair is NOT reported
+# disproportionately lowers confidence in claims about the same pair from other sources, weakly: FAERS
+# misses most adverse events (under-reporting), so absence of a signal is much weaker evidence than its
+# presence. Applied to edges of the listed types matched on (Drug rxcui, Reaction pt_key); the FAERS edges
+# themselves are not changed (their evidence strength is already 0). At most one factor applies per edge.
+absence_evidence:
+  applies_to: [CAUSES]
+  faers_no_disproportionality:   # REPORTED_WITH edge with enough reports and observed <= expected
+    factor: 0.9
+    min_reports: 3               # a >= this (Evans et al. 2001 minimum, as for PRR/ROR)
+    max_ic: 0.0                  # IC point estimate <= this (no excess over the expected count)
+  faers_exact_zero:              # pair in faers_zero_pairs (a = 0 by exact pair search; no edge)
+    factor: 0.9
+    min_expected: 0.0            # expected count n_drug n_reaction / N must reach this (0 = every zero).
+                                 # Median expected count of the 3,493 zeros is 0.55: most zeros are what
+                                 # chance alone predicts. Raising this is an open option, not applied.

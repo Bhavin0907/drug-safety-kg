@@ -1,14 +1,23 @@
-"""Phase 3, step 3.5: edge confidence c(e) = w_source x evidence_strength x recency.
+"""Edge confidence c(e) = w_source x evidence_strength x recency x flag_factor x absence_factor.
 
-Phase 4, step 4.5: FAERS evidence strength comes from IC025 (config: evidence_strength.FAERS.function);
-the Phase 3 ROR rule stays selectable. Run after shrinkage.py.
+Phase 3, step 3.5: the first three components. Phase 4, step 4.5: FAERS evidence strength comes from
+IC025 (config: evidence_strength.FAERS.function); the Phase 3 ROR rule stays selectable.
+Phase 4, step 4.7 (config: flag_penalties, absence_evidence):
+  flag_factor     product of one configured factor per data-quality flag that is true on the edge;
+                  flag_rule lists the flags applied.
+  absence_factor  for edge types in absence_evidence.applies_to (CAUSES): a weak penalty when FAERS shows
+                  no disproportionality for the same (drug, reaction) pair (REPORTED_WITH with a >=
+                  min_reports and IC <= max_ic) or the pair is an exact zero (faers_zero_pairs);
+                  absence_rule names which, absence_ref points to the FAERS evidence.
+flag_factor() and absence_factor() are also used by sensitivity.py, so the rules exist once.
+Run after shrinkage.py, term_filter.py, combination_filter.py and report_cluster.py.
 
 Parameters come only from config/confidence.yaml (provisional until Phase 4). For every relationship,
-the script reads the source's own evidence fields from the graph, computes the three components and
+the script reads the source's own evidence fields from the graph, computes the components and
 writes them back as separate properties, with their product:
   w_source, evidence_strength, evidence_rule (which rule produced evidence_strength), recency,
-  confidence, confidence_params (the config version).
-Nothing is reloaded; re-running after editing the config replaces these six properties only.
+  flag_factor, flag_rule, absence_factor, absence_rule, absence_ref, confidence, confidence_params.
+Nothing is reloaded; re-running after editing the config replaces these properties only.
 The script stops if an edge's source has no w_source in the config.
 
 Log: logs/kg_confidence.log (progress after every batch; per type and source: component distributions).
@@ -22,7 +31,7 @@ import pandas as pd
 import yaml
 
 from src.ingest.common import REPO_ROOT, get_logger, start_logging
-from src.kg.common import driver, write
+from src.kg.common import KG, driver, write
 
 log = get_logger("kg_confidence")
 CONFIG = REPO_ROOT / "config" / "confidence.yaml"
@@ -87,6 +96,44 @@ def evidence(rel: str, src: str, df: pd.DataFrame, es: dict) -> tuple[pd.Series,
     return pd.Series(es["default"], index=df.index), pd.Series("default", index=df.index)
 
 
+def flag_factor(df: pd.DataFrame, rel: str, cfg: dict) -> tuple[np.ndarray, list[list[str]]]:
+    """Product of the configured penalty of every flag that is true on the edge, and the flags applied."""
+    pen = cfg.get("flag_penalties", {}).get(rel, {})
+    f, applied = np.ones(len(df)), [[] for _ in range(len(df))]
+    for name, v in pen.items():
+        if name not in df or df[name].isna().any():
+            raise SystemExit(f"{rel}: flag {name!r} missing on some edges; run the script that sets it first")
+        m = df[name].astype(bool).to_numpy()
+        f = f * np.where(m, float(v), 1.0)
+        for i in np.flatnonzero(m):
+            applied[i].append(name)
+    return f, applied
+
+
+def absence_rule(df: pd.DataFrame, cfg: dict) -> np.ndarray:
+    """'faers_no_disproportionality', 'faers_exact_zero' or 'none' per edge (needs faers_a, faers_ic,
+    zero_expected columns)."""
+    fa, ze = cfg["absence_evidence"]["faers_no_disproportionality"], cfg["absence_evidence"]["faers_exact_zero"]
+    nod = (df.faers_a.notna() & (df.faers_a >= fa["min_reports"]) & (df.faers_ic <= fa["max_ic"])).to_numpy()
+    zero = (df.zero_expected.notna() & (df.zero_expected >= ze["min_expected"])).to_numpy()
+    if (df.faers_a.notna() & df.zero_expected.notna()).any():
+        raise SystemExit("a pair is both a FAERS edge and an exact zero")
+    return np.where(nod, "faers_no_disproportionality", np.where(zero, "faers_exact_zero", "none"))
+
+
+def absence_factor(rule, cfg: dict) -> np.ndarray:
+    ab = cfg["absence_evidence"]
+    rule = np.asarray(rule)
+    return np.where(rule == "faers_no_disproportionality", float(ab["faers_no_disproportionality"]["factor"]),
+                    np.where(rule == "faers_exact_zero", float(ab["faers_exact_zero"]["factor"]), 1.0))
+
+
+def zero_pairs() -> pd.DataFrame:
+    z = pd.read_parquet(KG / "faers_zero_pairs.parquet")
+    z["zero_expected"] = z.n_drug * z.n_reaction / z.n_total
+    return z[["rxcui", "pt_key", "zero_expected"]].astype({"rxcui": str})
+
+
 def main() -> None:
     start_logging(log)
     cfg = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
@@ -94,29 +141,61 @@ def main() -> None:
     hl, floor = cfg["recency"]["half_life_years"], cfg["recency"]["floor"]
     log.info("config %s: w_source %s; recency half-life %s y, floor %s, reference %s", cfg["version"],
              cfg["w_source"], hl, floor, ref)
+    log.info("flag penalties %s; absence evidence %s", cfg.get("flag_penalties"), cfg.get("absence_evidence"))
+    ab_types = set(cfg["absence_evidence"]["applies_to"])
+    if "REPORTED_WITH" in ab_types:
+        raise SystemExit("absence evidence cannot apply to REPORTED_WITH itself")
+    zeros = zero_pairs()
     with driver() as d, d.session() as s:
         for rel in TYPES:
             for src in [r["s"] for r in s.run(f"MATCH ()-[e:{rel}]->() RETURN DISTINCT e.source AS s")]:
                 if src not in cfg["w_source"]:
                     raise SystemExit(f"no w_source for source {src!r} in {CONFIG}")
-                extra = (", " + READ[rel]) if rel in READ else ""
-                df = pd.DataFrame(s.run(f"MATCH ()-[e:{rel}]->() WHERE e.source = $src "
-                                        f"RETURN e.edge_id AS edge_id, toString(e.source_date) AS source_date{extra}",
-                                        src=src).data())
+                cols = ["e.edge_id AS edge_id", "toString(e.source_date) AS source_date"]
+                cols += [READ[rel]] if rel in READ else []
+                cols += [f"e.{f} AS {f}" for f in cfg.get("flag_penalties", {}).get(rel, {})]
+                opt = ""
+                if rel in ab_types:
+                    opt = "OPTIONAL MATCH (x)-[f:REPORTED_WITH]->(y) "
+                    cols += ["x.rxcui AS rxcui", "y.pt_key AS pt_key", "f.a AS faers_a", "f.ic AS faers_ic",
+                             "f.edge_id AS faers_edge"]
+                df = pd.DataFrame(s.run(f"MATCH (x)-[e:{rel}]->(y) WHERE e.source = $src {opt}"
+                                        f"RETURN {', '.join(cols)}", src=src).data())
+                if df.edge_id.duplicated().any():
+                    raise SystemExit(f"{rel} {src}: duplicate rows per edge")
                 age = df.source_date.map(lambda x: (ref - date.fromisoformat(x)).days / 365.25)
                 df["recency"] = np.maximum(floor, 0.5 ** (age / hl))
                 df["w_source"] = float(cfg["w_source"][src])
                 df["evidence_strength"], df["evidence_rule"] = evidence(rel, src, df, cfg["evidence_strength"])
                 if df.evidence_strength.isna().any():
                     raise SystemExit(f"{rel} {src}: evidence_strength missing for some edges")
-                df["confidence"] = df.w_source * df.evidence_strength * df.recency
+                df["flag_factor"], df["flag_rule"] = flag_factor(df, rel, cfg)
+                if rel in ab_types:
+                    df = df.merge(zeros, on=["rxcui", "pt_key"], how="left")
+                    df["absence_rule"] = absence_rule(df, cfg)
+                    df["absence_ref"] = np.where(
+                        df.absence_rule == "faers_no_disproportionality", df.faers_edge,
+                        np.where(df.absence_rule == "faers_exact_zero",
+                                 "faers_zero_pairs:" + df.rxcui + ":" + df.pt_key, None))
+                else:
+                    df["absence_rule"], df["absence_ref"] = "none", None
+                df["absence_factor"] = absence_factor(df.absence_rule, cfg)
+                df["confidence"] = (df.w_source * df.evidence_strength * df.recency * df.flag_factor
+                                    * df.absence_factor)
                 df["confidence_params"] = cfg["version"]
                 q = (f"UNWIND $rows AS r MATCH ()-[e:{rel} {{edge_id: r.edge_id}}]->() "
                      "SET e.w_source = r.w_source, e.evidence_strength = r.evidence_strength, "
-                     "e.evidence_rule = r.evidence_rule, e.recency = r.recency, e.confidence = r.confidence, "
+                     "e.evidence_rule = r.evidence_rule, e.recency = r.recency, e.flag_factor = r.flag_factor, "
+                     "e.flag_rule = r.flag_rule, e.absence_factor = r.absence_factor, "
+                     "e.absence_rule = r.absence_rule, e.absence_ref = r.absence_ref, e.confidence = r.confidence, "
                      "e.confidence_params = r.confidence_params")
-                write(s, q, df[["edge_id", "w_source", "evidence_strength", "evidence_rule", "recency", "confidence",
+                write(s, q, df[["edge_id", "w_source", "evidence_strength", "evidence_rule", "recency", "flag_factor",
+                                "flag_rule", "absence_factor", "absence_rule", "absence_ref", "confidence",
                                 "confidence_params"]], log, f"{rel} {src}", batch=10000)
+                flagged = df.flag_factor < 1
+                log.info("%s from %s: flag penalties on %d edges %s; absence evidence %s", rel, src,
+                         int(flagged.sum()), pd.Series([f for fs in df.flag_rule for f in fs]).value_counts().to_dict(),
+                         df.absence_rule.value_counts().to_dict())
                 c = df.confidence
                 log.info("%s from %s: %d edges; recency %.3f (age %.2f y); evidence rules %s; confidence median "
                          "%.3f, p10 %.3f, p90 %.3f, min %.3f, max %.3f", rel, src, len(df), df.recency.iloc[0],

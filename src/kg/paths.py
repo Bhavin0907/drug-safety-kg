@@ -3,7 +3,7 @@
 Given two nodes, enumerate_paths() returns every simple path (no node repeated) of 1 to max_edges
 relationships between them, each relationship with its type, the direction it was traversed in, its
 provenance and its confidence components exactly as stored (w_source, evidence_strength, evidence_rule,
-recency, confidence, confidence_params). Nothing is scored here.
+recency, flag_factor, absence_factor, confidence, ...). Nothing is scored here (see scoring.py).
 
 Path length is counted in edges (relationships) throughout the project. The class-mediated interaction
 path (Drug)-[:IN_CLASS]->(DrugClass)-[:INTERACTS_WITH]-(DrugClass)<-[:IN_CLASS]-(Drug) has 3 edges.
@@ -37,6 +37,7 @@ Run after confidence.py (and shrinkage.py, for IC on FAERS edges).
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from collections import Counter, defaultdict
@@ -60,7 +61,9 @@ TYPES = ["CAUSES", "REPORTED_WITH", "INDICATED_FOR", "CONTRAINDICATED_IN", "TARG
 SYMMETRIC = {"INTERACTS_WITH"}            # stored lower -> higher key; direction carries no meaning
 CORE = ["edge_id", "source", "source_version", "source_date", "source_date_basis", "source_ref", "evidence_class",
         "extraction_method"]
-COMPONENTS = ["w_source", "evidence_strength", "evidence_rule", "recency", "confidence", "confidence_params"]
+COMPONENTS = ["w_source", "evidence_strength", "evidence_rule", "recency", "flag_factor", "flag_rule", "absence_factor",
+              "absence_rule", "absence_ref", "confidence", "confidence_params"]
+FACTORS = ["w_source", "evidence_strength", "recency", "flag_factor", "absence_factor"]   # confidence = product
 
 STEP = re.compile(r"(<)?-\[:([A-Z_|]+)\]-(>)?")
 NODE = re.compile(r"\((?::([A-Za-z]+))?\)")
@@ -437,8 +440,8 @@ def check(ps: PathSet) -> None:
             assert (e.from_key, e.to_key) == (a.key, b.key)
             assert e.core["edge_id"] and e.core["source"] and e.core["source_date"], e.core
             c = e.components
-            assert None not in (c["w_source"], c["evidence_strength"], c["recency"], c["confidence"]), e.core
-            assert abs(c["confidence"] - c["w_source"] * c["evidence_strength"] * c["recency"]) < 1e-9, e.core
+            assert None not in [c[k] for k in FACTORS + ["confidence"]], e.core
+            assert abs(c["confidence"] - math.prod(c[k] for k in FACTORS)) < 1e-9, e.core
 
 
 def summary(ps: PathSet) -> dict:
