@@ -1,0 +1,31 @@
+# FAERS report-cluster flag (Phase 4, step 4.6).  Read by src/kg/report_cluster.py.
+#
+# FLAG, NEVER FILTER. No edge, count, statistic or confidence value is changed.
+#
+# What it detects. If drug i is listed on a_i and drug j on a_j of a reaction's n_reaction reports, at
+# least a_i + a_j - n_reaction of those reports list BOTH drugs (inclusion-exclusion). When this forced
+# co-listing is a large share of the term's reports, for several drugs that are not one combination
+# product, the term's counts are concentrated in a group of drugs that co-occur implausibly often
+# (e.g. four proton-pump inhibitors on 98% of "renal haemangioma" reports; RA drugs, vitamins and topical
+# steroids on most "anti-cyclic citrullinated peptide antibody positive" reports). A likely explanation is
+# one report series (duplicated reports, litigation or literature case series) listing many drugs.
+#
+# Known false-positive class: real multi-drug regimens that are not one RxNorm product also force
+# co-listing, e.g. antiretroviral regimens (progressive external ophthalmoplegia, a known NRTI toxicity),
+# leukaemia chemotherapy (etoposide, cytarabine, cyclophosphamide), asthma inhalers, local anaesthetic
+# mixtures. For these too the reaction cannot be attributed to one drug from counts, which is what the flag
+# warns about; it does not say the signal is false.
+#
+# LIMITATION. This cannot be diagnosed from count queries alone. The counts prove that the co-listing
+# exists, but not which reports carry it, whether they are duplicates, or whether the combination is a real
+# regimen. Confirming or ruling out a cluster needs report-level data (FAERS case IDs and report sources),
+# which this project does not download. Hence "suspected".
+
+version: report-cluster-2026-12-28
+
+min_reaction_reports: 100      # n_reaction: below this a few reports already force co-listing
+min_forced_fraction: 0.2       # forced co-listing of a drug pair >= this share of the term's reports
+min_drugs: 3                   # drugs on the term with a qualifying partner. With 2, 12 of the 13 terms are
+                               # standard two-drug regimens (tacrolimus + mycophenolate on transplant terms,
+                               # sugammadex + rocuronium); the 13th (omeprazole + esomeprazole) is missed.
+exclude_same_combination_product: true   # partners that are ingredients of one RxNorm MIN co-occur by design
