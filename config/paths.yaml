@@ -1,0 +1,25 @@
+# Path enumeration and evidence de-duplication (Phase 4; Novelty 2).  Read by src/kg/paths.py.
+#
+# Path lengths are counted in EDGES (relationships) everywhere in this project: a direct interaction is
+# 1 edge; the class-mediated path Drug -> DrugClass - DrugClass <- Drug is 3 edges.
+
+version: paths-2026-12-28
+
+# ---------------------------------------------------------------------------------------------------------
+# Evidence identity (step 4.3). Noisy-OR combines paths as independent evidence, so two paths whose
+# evidence traces to the same source records must count once. Every edge gets one or more source
+# identifiers, "<source>:<property>:<value>"; a path's evidence key is the set of identifiers of its edges,
+# leaving out identity links. Paths with the same evidence key collapse to one (the representative: fewest
+# edges, then edge_id order). The collapsed members are kept in the result, never discarded.
+evidence_identity:
+  # Property that names the source record, per relationship type and source. A list-valued property
+  # gives several identifiers. Anything not listed uses `default`.
+  identifiers:
+    INTERACTS_WITH:
+      # A DrugCentral ddi row is loaded once as a class-level edge and, when both classes are single drugs,
+      # again as an ingredient-level edge (derived_from = single_drug_class). Both carry the row's ddi_id.
+      DrugCentral: [ddi_id]
+  default: [edge_id]   # edge_id is built from the source's own record id (one edge per source assertion)
+  # Membership of a DrugClass with is_group = 0 (a class that is one drug, e.g. the DrugCentral DDI class
+  # "warfarin") asserts nothing beyond the drug itself, so it contributes no identifier.
+  in_class_single_drug_is_identity: true

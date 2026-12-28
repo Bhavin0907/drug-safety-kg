@@ -1,28 +1,37 @@
-"""Phase 4, step 4.2: path enumeration between two nodes (input to uncertainty propagation, Novelty 2).
+"""Phase 4, steps 4.2-4.3: path enumeration between two nodes and evidence de-duplication (Novelty 2 input).
 
-Given two nodes, enumerate_paths() returns every simple path (no node repeated) of 1 to max_hops
+Given two nodes, enumerate_paths() returns every simple path (no node repeated) of 1 to max_edges
 relationships between them, each relationship with its type, the direction it was traversed in, its
 provenance and its confidence components exactly as stored (w_source, evidence_strength, evidence_rule,
-recency, confidence, confidence_params). Nothing is scored or aggregated here: path confidence and the
-combination of paths are Phase 4 decisions that are not yet made.
+recency, confidence, confidence_params). Nothing is scored here.
 
-Hops count relationships. The class-mediated interaction path
-    (Drug)-[:IN_CLASS]->(DrugClass)-[:INTERACTS_WITH]-(DrugClass)<-[:IN_CLASS]-(Drug)
-therefore has 3 hops (the Phase 3 log calls it "two-hop": it passes through two class nodes).
+Path length is counted in edges (relationships) throughout the project. The class-mediated interaction
+path (Drug)-[:IN_CLASS]->(DrugClass)-[:INTERACTS_WITH]-(DrugClass)<-[:IN_CLASS]-(Drug) has 3 edges.
 
-Which paths count as reasoning is a decision too, so the caller restricts the search in one of two ways:
-  rel_types  allowed relationship types (default: all), any order, 1..max_hops relationships;
+The caller restricts the search in one of two ways:
+  rel_types  allowed relationship types (default: all), any order, 1..max_edges relationships;
   patterns   explicit typed patterns between the two endpoints, in Cypher relationship syntax, e.g.
              "-[:IN_CLASS]->(:DrugClass)-[:INTERACTS_WITH]-(:DrugClass)<-[:IN_CLASS]-".
-Unrestricted search explodes through FAERS reactions: warfarin to fluconazole has 999 paths at 2 hops
-and more than 170,000 at 3 (full count: 16 minutes). Every query is therefore capped (max_paths, shared
+Unrestricted search explodes through FAERS reactions: warfarin to fluconazole has 999 paths of 2 edges
+and more than 170,000 of 3 (full count: 16 minutes). Every query is therefore capped (max_paths, shared
 across the call, shortest paths first) and time-limited; a capped or timed-out query is reported in
 PathSet.queries and PathSet.complete is false. Paths are never dropped silently.
 
-Parallel relationships stay separate paths (Novelty 1): SIDER CAUSES and FAERS REPORTED_WITH between the
-same drug and reaction are two 1-hop paths.
+Self-loops are kept: a node may repeat only where a relationship joins it to itself. DrugCentral has one,
+High Risk QT Prolonging Agents INTERACTS_WITH itself (42 structures, "Avoid combination"); without this
+exception the 435 drug pairs it connects would have no path.
 
-main() runs the test cases and checks; log logs/kg_paths.log, output data/processed/kg/paths_examples.json.
+Parallel relationships stay separate paths (Novelty 1): SIDER CAUSES and FAERS REPORTED_WITH between the
+same drug and reaction are two 1-edge paths.
+
+Evidence de-duplication (step 4.3, config/paths.yaml: evidence_identity). dedup() groups paths whose
+evidence traces to the same source records (same evidence key) and keeps one representative per group
+(fewest edges, then edge_id order), with the collapsed members recorded. Noisy-OR (Phase 4) must combine
+groups, not raw paths.
+
+main() runs the test cases and checks, and measures how often de-duplication fires over every drug pair
+connected by a direct or class-mediated interaction path. Log logs/kg_paths.log; outputs
+data/processed/kg/paths_examples.json and data/processed/kg/path_dedup.json.
 Run after confidence.py (and shrinkage.py, for IC on FAERS edges).
 """
 from __future__ import annotations
@@ -30,19 +39,23 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 
+import yaml
 from neo4j import Query
 from neo4j.exceptions import ClientError
 
-from src.ingest.common import get_logger, start_logging
+from src.ingest.common import REPO_ROOT, get_logger, start_logging
 from src.kg.common import KG, driver
 
 log = get_logger("kg_paths")
+CONFIG = REPO_ROOT / "config" / "paths.yaml"
 
 KEYS = {"Drug": "rxcui", "Reaction": "pt_key", "Condition": "condition_id", "Target": "target_id",
         "DrugClass": "class_id"}
 NAMES = {"Drug": "name", "Reaction": "pt_name", "Condition": "name", "Target": "name", "DrugClass": "name"}
+NODE_ATTRS = {"DrugClass": ["is_group", "n_structs_total", "class_source"]}   # node properties kept on paths
 TYPES = ["CAUSES", "REPORTED_WITH", "INDICATED_FOR", "CONTRAINDICATED_IN", "TARGETS", "IN_CLASS", "INTERACTS_WITH"]
 SYMMETRIC = {"INTERACTS_WITH"}            # stored lower -> higher key; direction carries no meaning
 CORE = ["edge_id", "source", "source_version", "source_date", "source_date_basis", "source_ref", "evidence_class",
@@ -54,6 +67,10 @@ DIRECT_DDI = "-[:INTERACTS_WITH]-"
 
 STEP = re.compile(r"(<)?-\[:([A-Z_|]+)\]-(>)?")
 NODE = re.compile(r"\((?::([A-Za-z]+))?\)")
+
+
+def load_config() -> dict:
+    return yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
 
 
 @dataclass(frozen=True)
@@ -71,6 +88,7 @@ class NodeInfo:
     label: str
     key: str
     name: str | None
+    attrs: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -86,10 +104,11 @@ class EdgeStep:
 
 @dataclass
 class Path:
-    hops: int
+    edges_n: int                   # path length in edges
     signature: str
     nodes: list[NodeInfo]
     edges: list[EdgeStep]
+    pattern: str | None = None     # the pattern (or type-restricted query) that produced the path
 
 
 @dataclass
@@ -105,7 +124,7 @@ class QueryReport:
 class PathSet:
     start: NodeInfo
     end: NodeInfo
-    max_hops: int
+    max_edges: int
     paths: list[Path] = field(default_factory=list)
     queries: list[QueryReport] = field(default_factory=list)
 
@@ -114,9 +133,21 @@ class PathSet:
         return not any(q.truncated or q.timed_out for q in self.queries)
 
     def to_dict(self) -> dict:
-        return {"start": asdict(self.start), "end": asdict(self.end), "max_hops": self.max_hops,
+        return {"start": asdict(self.start), "end": asdict(self.end), "max_edges": self.max_edges,
                 "complete": self.complete, "n_paths": len(self.paths),
                 "queries": [asdict(q) for q in self.queries], "paths": [asdict(p) for p in self.paths]}
+
+
+@dataclass
+class EvidenceGroup:
+    key: list[str]                 # sorted source identifiers behind the path
+    representative: Path           # fewest edges, then edge_id order
+    members: list[Path]            # every path with this key, representative included
+
+    def to_dict(self) -> dict:
+        return {"key": self.key, "n_members": len(self.members), "representative": asdict(self.representative),
+                "collapsed": [{"signature": m.signature, "edge_ids": [e.core["edge_id"] for e in m.edges]}
+                              for m in self.members if m is not self.representative]}
 
 
 def _plain(v):
@@ -134,9 +165,9 @@ def resolve(session, label: str, name: str) -> NodeRef:
     return NodeRef(label, keys[0])
 
 
-def parse_pattern(pattern: str) -> tuple[str, int]:
-    """Validate a pattern and return (Cypher fragment with path variables, hop count)."""
-    steps, nodes, pos, parts = [], [], 0, []
+def parse_pattern(pattern: str) -> tuple[str, int, list[str], list[str | None]]:
+    """Validate a pattern; return (Cypher fragment, edge count, relationship types per step, intermediate labels)."""
+    steps, nodes, pos, parts, types_per_step, labels = [], [], 0, [], [], []
     while pos < len(pattern):
         m = STEP.match(pattern, pos)
         if not m:
@@ -149,6 +180,7 @@ def parse_pattern(pattern: str) -> tuple[str, int]:
             raise ValueError(f"pattern {pattern!r}: unknown relationship types {bad}")
         i = len(steps)
         steps.append(f"{'<' if left else ''}-[r{i}:{types}]-{'>' if right else ''}")
+        types_per_step.append(types)
         pos = m.end()
         if pos == len(pattern):
             break
@@ -158,6 +190,7 @@ def parse_pattern(pattern: str) -> tuple[str, int]:
         if n.group(1) and n.group(1) not in KEYS:
             raise ValueError(f"pattern {pattern!r}: unknown label {n.group(1)!r}")
         nodes.append(f"(n{i}{':' + n.group(1) if n.group(1) else ''})")
+        labels.append(n.group(1))
         pos = n.end()
     if len(nodes) != len(steps) - 1:
         raise ValueError(f"pattern {pattern!r} must start and end with a relationship")
@@ -165,25 +198,26 @@ def parse_pattern(pattern: str) -> tuple[str, int]:
         parts.append(s)
         if i < len(nodes):
             parts.append(nodes[i])
-    return "".join(parts), len(steps)
+    return "".join(parts), len(steps), types_per_step, labels
 
 
 _RETURN = """
-WHERE size(coll.distinct(nodes(p))) = length(p) + 1
-RETURN [n IN nodes(p) | {labels: labels(n), props: properties(n)}] AS nodes,
+WHERE size(coll.distinct(nodes(p))) = length(p) + 1 - size([r IN relationships(p) WHERE startNode(r) = endNode(r)]) {extra}
+RETURN [n IN nodes(p) | {{labels: labels(n), props: properties(n)}}] AS nodes,
        [i IN range(0, length(p) - 1) |
-          {type: type(relationships(p)[i]), props: properties(relationships(p)[i]),
-           forward: startNode(relationships(p)[i]) = nodes(p)[i]}] AS rels
-LIMIT $limit"""
+          {{type: type(relationships(p)[i]), props: properties(relationships(p)[i]),
+           forward: startNode(relationships(p)[i]) = nodes(p)[i]}}] AS rels
+{limit}"""
 
 
-def _node(n: dict) -> NodeInfo:
-    label = next(l for l in n["labels"] if l in KEYS)
-    return NodeInfo(label, str(n["props"][KEYS[label]]), n["props"].get(NAMES[label]))
+def _node(labels, props: dict) -> NodeInfo:
+    label = next(l for l in labels if l in KEYS)
+    return NodeInfo(label, str(props[KEYS[label]]), props.get(NAMES[label]),
+                    {k: props.get(k) for k in NODE_ATTRS.get(label, [])})
 
 
-def _path(rec) -> Path:
-    nodes = [_node(n) for n in rec["nodes"]]
+def _path(rec, pattern: str | None) -> Path:
+    nodes = [_node(n["labels"], n["props"]) for n in rec["nodes"]]
     edges, sig = [], [nodes[0].label]
     for i, r in enumerate(rec["rels"]):
         props = {k: _plain(v) for k, v in r["props"].items()}
@@ -194,53 +228,57 @@ def _path(rec) -> Path:
                               {k: props.pop(k, None) for k in COMPONENTS}, dict(sorted(props.items()))))
         sig.append({"forward": f"-{t}->", "backward": f"<-{t}-", "undirected": f"-{t}-"}[trav])
         sig.append(nodes[i + 1].label)
-    return Path(len(edges), " ".join(sig), nodes, edges)
+    return Path(len(edges), " ".join(sig), nodes, edges, pattern)
 
 
-def enumerate_paths(session, start: NodeRef, end: NodeRef, *, max_hops: int = 3, rel_types: list[str] | None = None,
+def _sort(paths: list[Path]) -> None:
+    paths.sort(key=lambda p: (p.edges_n, p.signature, [e.core["edge_id"] for e in p.edges]))
+
+
+def _specs(patterns, rel_types, max_edges) -> list[tuple[int, str, str]]:
+    if patterns is not None:
+        specs = []
+        for pat in patterns:
+            frag, n, _, _ = parse_pattern(pat)
+            if n <= max_edges:
+                specs.append((n, pat, f"MATCH p = (a){frag}(b)"))
+            else:
+                log.info("  pattern %s has %d edges > max_edges %d: skipped", pat, n, max_edges)
+        return sorted(specs, key=lambda s: s[0])
+    types = rel_types or TYPES
+    bad = set(types) - set(TYPES)
+    if bad:
+        raise ValueError(f"unknown relationship types {bad}")
+    alt = "|".join(types)
+    return [(k, f"[:{alt}*{k}]", f"MATCH p = (a)-[:{alt}*{k}]-(b)") for k in range(1, max_edges + 1)]
+
+
+def enumerate_paths(session, start: NodeRef, end: NodeRef, *, max_edges: int = 3, rel_types: list[str] | None = None,
                     patterns: list[str] | None = None, max_paths: int = 10_000, timeout_s: float = 120) -> PathSet:
-    """All simple paths start..end of 1..max_hops relationships, restricted by rel_types or patterns.
+    """All simple paths start..end of 1..max_edges relationships, restricted by rel_types or patterns.
 
     max_paths caps the total number of paths returned by the call (shortest first); timeout_s limits each
     query. Either limit being hit is recorded in PathSet.queries and makes PathSet.complete false.
     """
-    if not 1 <= max_hops <= 3:
-        raise ValueError("max_hops must be 1, 2 or 3")
+    if not 1 <= max_edges <= 3:
+        raise ValueError("max_edges must be 1, 2 or 3")
     if rel_types is not None and patterns is not None:
         raise ValueError("give rel_types or patterns, not both")
     head = (f"MATCH (a:{start.label} {{{KEYS[start.label]}: $a}}) MATCH (b:{end.label} {{{KEYS[end.label]}: $b}}) ")
     ends = session.run(head + "RETURN a, b", a=start.key, b=end.key).single()
     if ends is None:
         raise LookupError(f"node not found: {start} or {end}")
-    info = lambda n: _node({"labels": list(n.labels), "props": dict(n)})
-    out = PathSet(info(ends["a"]), info(ends["b"]), max_hops)
-
-    if patterns is not None:
-        specs = []
-        for pat in patterns:
-            frag, hops = parse_pattern(pat)
-            if hops <= max_hops:
-                specs.append((hops, pat, f"MATCH p = (a){frag}(b)"))
-            else:
-                log.info("  pattern %s has %d hops > max_hops %d: skipped", pat, hops, max_hops)
-        specs.sort(key=lambda s: s[0])
-    else:
-        types = rel_types or TYPES
-        bad = set(types) - set(TYPES)
-        if bad:
-            raise ValueError(f"unknown relationship types {bad}")
-        alt = "|".join(types)
-        specs = [(k, f"[:{alt}*{k}]", f"MATCH p = (a)-[:{alt}*{k}]-(b)") for k in range(1, max_hops + 1)]
+    out = PathSet(_node(ends["a"].labels, dict(ends["a"])), _node(ends["b"].labels, dict(ends["b"])), max_edges)
 
     budget = max_paths
-    for hops, spec, match in specs:
+    for _, spec, match in _specs(patterns, rel_types, max_edges):
         t0 = time.time()
         if budget <= 0:
             out.queries.append(QueryReport(spec, 0, True, False, 0.0))
             continue
         try:
-            recs = list(session.run(Query(head + match + _RETURN, timeout=timeout_s), a=start.key, b=end.key,
-                                    limit=budget + 1))
+            recs = list(session.run(Query(head + match + _RETURN.format(extra="", limit="LIMIT $limit"),
+                                          timeout=timeout_s), a=start.key, b=end.key, limit=budget + 1))
             timed_out = False
         except ClientError as e:
             if "TimedOut" not in (e.code or ""):
@@ -248,10 +286,69 @@ def enumerate_paths(session, start: NodeRef, end: NodeRef, *, max_hops: int = 3,
             recs, timed_out = [], True
         truncated = len(recs) > budget
         recs = recs[:budget]
-        out.paths.extend(_path(r) for r in recs)
+        out.paths.extend(_path(r, spec if patterns is not None else None) for r in recs)
         budget -= len(recs)
         out.queries.append(QueryReport(spec, len(recs), truncated, timed_out, round(time.time() - t0, 2)))
-    out.paths.sort(key=lambda p: (p.hops, p.signature, [e.core["edge_id"] for e in p.edges]))
+    _sort(out.paths)
+    return out
+
+
+def enumerate_all(session, pattern: str, label: str = "Drug") -> dict[tuple[str, str], list[Path]]:
+    """Every path matching `pattern` between two nodes of `label`, over the whole graph, grouped by node pair.
+
+    Each undirected path is returned once, oriented from the lower to the higher node key. Used for
+    graph-wide statistics; no cap, so only for restricted patterns.
+    """
+    frag, _, _, _ = parse_pattern(pattern)
+    q = (f"MATCH p = (a:{label}){frag}(b:{label})"
+         + _RETURN.format(extra=f"AND a.{KEYS[label]} < b.{KEYS[label]}", limit=""))
+    out = defaultdict(list)
+    for r in session.run(q):
+        p = _path(r, pattern)
+        out[(p.nodes[0].key, p.nodes[-1].key)].append(p)
+    return out
+
+
+# ---------------------------------------------------------------- evidence de-duplication ----------------------
+
+def edge_identifiers(edge: EdgeStep, a: NodeInfo, b: NodeInfo, cfg: dict) -> list[str]:
+    """Source identifiers behind one edge; [] for an identity link (membership of a single-drug class)."""
+    ev = cfg["evidence_identity"]
+    if edge.type == "IN_CLASS" and ev.get("in_class_single_drug_is_identity"):
+        cls = a if a.label == "DrugClass" else b
+        if cls.attrs.get("is_group") is not None and not cls.attrs["is_group"]:
+            return []
+    src = edge.core["source"]
+    fields = ev["identifiers"].get(edge.type, {}).get(src, ev["default"])
+    ids = []
+    for f in fields:
+        v = edge.core.get(f, edge.properties.get(f))
+        if v is None:
+            raise ValueError(f"edge {edge.core['edge_id']}: identifier property {f!r} missing")
+        ids.extend(f"{src}:{f}:{x}" for x in (v if isinstance(v, list) else [v]))
+    return ids
+
+
+def evidence_key(path: Path, cfg: dict) -> tuple[str, ...]:
+    ids = set()
+    for e, a, b in zip(path.edges, path.nodes, path.nodes[1:]):
+        ids.update(edge_identifiers(e, a, b, cfg))
+    if not ids:
+        raise ValueError(f"path with identity links only: {path.signature}")
+    return tuple(sorted(ids))
+
+
+def dedup(paths: list[Path], cfg: dict) -> list[EvidenceGroup]:
+    """Collapse paths with the same evidence key; one group per key, in representative order."""
+    groups = defaultdict(list)
+    for p in paths:
+        groups[evidence_key(p, cfg)].append(p)
+    out = []
+    for key, members in groups.items():
+        _sort(members)
+        out.append(EvidenceGroup(list(key), members[0], members))
+    out.sort(key=lambda g: (g.representative.edges_n, g.representative.signature,
+                            [e.core["edge_id"] for e in g.representative.edges]))
     return out
 
 
@@ -260,9 +357,10 @@ def enumerate_paths(session, start: NodeRef, end: NodeRef, *, max_hops: int = 3,
 def check(ps: PathSet) -> None:
     """Structural checks every PathSet must pass."""
     for p in ps.paths:
-        assert p.hops == len(p.edges) == len(p.nodes) - 1 <= ps.max_hops
+        assert p.edges_n == len(p.edges) == len(p.nodes) - 1 <= ps.max_edges
         assert (p.nodes[0].key, p.nodes[-1].key) == (ps.start.key, ps.end.key)
-        assert len({(n.label, n.key) for n in p.nodes}) == len(p.nodes), "repeated node"
+        loops = sum(a.key == b.key and a.label == b.label for a, b in zip(p.nodes, p.nodes[1:]))
+        assert len({(n.label, n.key) for n in p.nodes}) == len(p.nodes) - loops, "repeated node"
         for e, a, b in zip(p.edges, p.nodes, p.nodes[1:]):
             assert (e.from_key, e.to_key) == (a.key, b.key)
             assert e.core["edge_id"] and e.core["source"] and e.core["source_date"], e.core
@@ -272,11 +370,8 @@ def check(ps: PathSet) -> None:
 
 
 def summary(ps: PathSet) -> dict:
-    by_sig = {}
-    for p in ps.paths:
-        by_sig[p.signature] = by_sig.get(p.signature, 0) + 1
     return {"start": ps.start.name, "end": ps.end.name, "complete": ps.complete, "n_paths": len(ps.paths),
-            "by_signature": by_sig, "queries": [asdict(q) for q in ps.queries]}
+            "by_signature": dict(Counter(p.signature for p in ps.paths)), "queries": [asdict(q) for q in ps.queries]}
 
 
 def show(ps: PathSet, what: str, n: int = 5) -> None:
@@ -287,14 +382,55 @@ def show(ps: PathSet, what: str, n: int = 5) -> None:
     for sig, k in summary(ps)["by_signature"].items():
         log.info("  %5d  %s", k, sig)
     for p in ps.paths[:n]:
-        log.info("  path: %s", " | ".join(
-            f"{a.name} -{e.type}[{e.core['source']}, w={e.components['w_source']}, es={e.components['evidence_strength']},"
-            f" rec={e.components['recency']:.3f}, c={e.components['confidence']:.3f}]-> {b.name}"
-            for e, a, b in zip(p.edges, p.nodes, p.nodes[1:])))
+        log.info("  path: %s", describe(p))
+
+
+def describe(p: Path) -> str:
+    return " | ".join(
+        f"{a.name} -{e.type}[{e.core['source']}, w={e.components['w_source']}, es={e.components['evidence_strength']:.3f},"
+        f" rec={e.components['recency']:.3f}, c={e.components['confidence']:.3f}]-> {b.name}"
+        for e, a, b in zip(p.edges, p.nodes, p.nodes[1:]))
+
+
+def dedup_report(s, cfg: dict, patterns: list[str]) -> dict:
+    """How often de-duplication fires over every drug pair connected by one of `patterns`."""
+    pairs = defaultdict(list)
+    for pat in patterns:
+        t0 = time.time()
+        got = enumerate_all(s, pat)
+        log.info("graph-wide %s: %d paths over %d drug pairs (%.1fs)", pat, sum(map(len, got.values())), len(got),
+                 time.time() - t0)
+        for k, v in got.items():
+            pairs[k].extend(v)
+    n_paths = sum(map(len, pairs.values()))
+    fired, groups_after, removed, combos, examples = 0, 0, 0, Counter(), []
+    for k, paths in sorted(pairs.items()):
+        groups = dedup(paths, cfg)
+        groups_after += len(groups)
+        big = [g for g in groups if len(g.members) > 1]
+        if big:
+            fired += 1
+        for g in big:
+            removed += len(g.members) - 1
+            combos[" + ".join(sorted(m.signature for m in g.members))] += 1
+            if len(examples) < 5:
+                examples.append({"pair": [g.representative.nodes[0].name, g.representative.nodes[-1].name]}
+                                | g.to_dict())
+    rep = {"config": cfg["version"], "patterns": patterns, "drug_pairs": len(pairs), "paths_before": n_paths,
+           "groups_after": groups_after, "paths_collapsed": removed, "pairs_where_dedup_fires": fired,
+           "collapsed_group_shapes": dict(combos), "examples": examples}
+    log.info("de-duplication: %d drug pairs, %d paths -> %d evidence groups; fires for %d pairs (%.1f%%), "
+             "%d paths collapsed (%.1f%% of paths)", len(pairs), n_paths, groups_after, fired, 100 * fired / len(pairs),
+             removed, 100 * removed / n_paths)
+    for c, n in combos.most_common():
+        log.info("  %6d groups: %s", n, c)
+    return rep
 
 
 def main() -> None:
     start_logging(log)
+    cfg = load_config()
+    log.info("config %s", cfg["version"])
     out = {}
     spot = json.loads((KG / "validation.json").read_text(encoding="utf-8"))["spot_checks"]["two_hop_via_in_class"]
     expected = sorted({r["partner"] for r in spot})
@@ -302,12 +438,12 @@ def main() -> None:
     with driver() as d, d.session() as s:
         warfarin = resolve(s, "Drug", "warfarin")
 
-        # 1. Class-mediated interaction paths (3 hops) to every drug Phase 3 found through CYP2C9 Substrates.
+        # 1. Class-mediated interaction paths (3 edges) to every drug Phase 3 found through CYP2C9 Substrates.
         found, cases = [], {}
         for name in expected:
             ps = enumerate_paths(s, warfarin, resolve(s, "Drug", name), patterns=[DIRECT_DDI, CLASS_DDI])
             check(ps)
-            via = [p for p in ps.paths if p.hops == 3 and p.nodes[1].name == "CYP2C9 Substrates"]
+            via = [p for p in ps.paths if p.edges_n == 3 and p.nodes[1].name == "CYP2C9 Substrates"]
             if via:
                 found.append(name)
             cases[name] = summary(ps) | {"paths_via_cyp2c9_substrates": len(via)}
@@ -318,27 +454,36 @@ def main() -> None:
         out["class_paths_cyp2c9"] = {"expected_from_validation": expected, "only_class_mediated": no_direct,
                                      "cases": cases}
 
-        # 2. Detail for one class-only partner and one with a direct edge as well.
+        # 2. Detail for one class-only partner and one with a direct edge; de-duplication on both.
         for name in ["rifapentine", "fluconazole"]:
             ps = enumerate_paths(s, warfarin, resolve(s, "Drug", name), patterns=[DIRECT_DDI, CLASS_DDI])
             check(ps)
             show(ps, f"case 2 ({name}), patterns direct + class", n=8)
-            out[f"warfarin_{name}_patterns"] = ps.to_dict()
+            groups = dedup(ps.paths, cfg)
+            for g in groups:
+                log.info("  evidence group %s: %d member(s); representative %s", g.key, len(g.members),
+                         g.representative.signature)
+            out[f"warfarin_{name}_patterns"] = ps.to_dict() | {"evidence_groups": [g.to_dict() for g in groups]}
+            if name == "fluconazole":
+                assert len(groups) == 1 and len(groups[0].members) == 2 and groups[0].representative.edges_n == 1, \
+                    "direct edge and its single-drug-class copy must collapse to the direct edge"
+                log.info("check: warfarin-fluconazole direct edge and class copy (same ddi row) collapse to one")
 
-        # 3. Same pair with types only (IN_CLASS, INTERACTS_WITH): shows which other 3-hop shapes appear.
+        # 3. Same pair with types only (IN_CLASS, INTERACTS_WITH): shows which other 3-edge shapes appear.
         ps = enumerate_paths(s, warfarin, resolve(s, "Drug", "rifapentine"), rel_types=["IN_CLASS", "INTERACTS_WITH"])
         check(ps)
         show(ps, "case 3, rel_types IN_CLASS|INTERACTS_WITH", n=0)
         out["warfarin_rifapentine_types"] = summary(ps)
 
-        # 4. Parallel sources: warfarin -> Haemorrhage, 1 hop, every type (SIDER CAUSES and FAERS REPORTED_WITH).
-        ps = enumerate_paths(s, warfarin, NodeRef("Reaction", "haemorrhage"), max_hops=1)
+        # 4. Parallel sources: warfarin -> Haemorrhage, 1 edge, every type (SIDER CAUSES and FAERS REPORTED_WITH).
+        ps = enumerate_paths(s, warfarin, NodeRef("Reaction", "haemorrhage"), max_edges=1)
         check(ps)
-        show(ps, "case 4, 1 hop, all types")
+        show(ps, "case 4, 1 edge, all types")
         assert {e.core["source"] for p in ps.paths for e in p.edges} >= {"SIDER", "FAERS"}
-        out["warfarin_haemorrhage_1hop"] = ps.to_dict()
+        assert len(dedup(ps.paths, cfg)) == len(ps.paths), "different sources must never collapse"
+        out["warfarin_haemorrhage_1edge"] = ps.to_dict()
 
-        # 5. Unrestricted 3-hop search with a cap: truncation must be reported, not hidden.
+        # 5. Unrestricted 3-edge search with a cap: truncation must be reported, not hidden.
         ps = enumerate_paths(s, warfarin, resolve(s, "Drug", "fluconazole"), max_paths=2000)
         check(ps)
         show(ps, "case 5, unrestricted, max_paths=2000", n=0)
@@ -354,8 +499,12 @@ def main() -> None:
                 pass
         log.info("check: pattern parser rejects 4 malformed patterns")
 
+        # 7. How often de-duplication fires, graph-wide.
+        rep = dedup_report(s, cfg, [DIRECT_DDI, CLASS_DDI])
+
     (KG / "paths_examples.json").write_text(json.dumps(out, indent=2, default=str), encoding="utf-8")
-    log.info("wrote %s", KG / "paths_examples.json")
+    (KG / "path_dedup.json").write_text(json.dumps(rep, indent=2, default=str), encoding="utf-8")
+    log.info("wrote %s and %s", KG / "paths_examples.json", KG / "path_dedup.json")
 
 
 if __name__ == "__main__":
