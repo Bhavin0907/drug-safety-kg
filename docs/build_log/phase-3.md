@@ -30,14 +30,16 @@ All figures are from the logged runs (`logs/kg_*.log`) and `data/processed/kg/va
 
 | Relationship | Source | Edges | Mean confidence |
 |---|---|---|---|
-| CAUSES | SIDER 4.1 | 132,462 | 0.269 |
-| REPORTED_WITH | FAERS (openFDA 2026-10-28) | 988,112 | 0.118 |
+| CAUSES | SIDER 4.1 | 132,462 | 0.369 |
+| REPORTED_WITH | FAERS (openFDA 2026-10-28) | 988,112 | 0.116 |
 | INDICATED_FOR | DrugCentral 56 | 9,606 | 0.881 |
-| INDICATED_FOR | SIDER 4.1 | 11,590 | 0.400 |
-| CONTRAINDICATED_IN | DrugCentral 56 | 19,250 | 0.881 |
+| INDICATED_FOR | SIDER 4.1 | 11,590 | 0.560 |
+| CONTRAINDICATED_IN | DrugCentral 56 | 19,250 | 0.864 |
 | TARGETS | DrugCentral 56 | 12,875 | 0.640 |
 | IN_CLASS | DrugCentral 56 | 9,920 | 0.881 |
 | INTERACTS_WITH | DrugCentral 56 | 13,207 (7,466 class level, 5,741 ingredient level) | 0.670 |
+
+*Confidence values are from the current graph (configuration `provisional-2026-12-28.4`). They include the Phase 4 changes to c(e): FAERS evidence strength from IC025, flag penalties, absence evidence and a recency floor of 0.7.*
 | **Total** | | **1,197,022** | |
 
 No relationship lacks `edge_id`, `source`, `source_version`, `source_date` or `confidence` (checked over all edges), and no node is an orphan. Of the 14,417 reaction nodes, 4,149 come from SIDER and 14,290 from FAERS; the 4,022 terms in both equal the number of SIDER terms that Phase 1 found reported in FAERS. Per drug, the median number of SIDER side effects is 72, of FAERS reactions 1,000 (the openFDA per-query cap, Phase 1 Step 5), of targets 5 and of contraindications 10. 53 drugs have no FAERS edge, 161 no target and 559 no ingredient-level interaction.
@@ -121,16 +123,16 @@ Each relationship carries c(e) = w<sub>source</sub> × evidence strength × rece
 | Component | Provisional definition |
 |---|---|
 | w<sub>source</sub> | FDA label 1.0 (reserved for Phase 2 edges), DrugCentral 0.9, SIDER 0.8, FAERS 0.5 |
-| Recency | max(0.5, 0.5<sup>age/10 years</sup>), age from `source_date` to the fixed reference date 2026-12-24 |
+| Recency | max(0.7, 0.5<sup>age/10 years</sup>), age from `source_date` to the fixed reference date 2026-12-24 (floor 0.5 in Phase 3, raised to 0.7 in Phase 4) |
 | Evidence strength, FAERS | 1 − 2<sup>−IC025</sup> when IC025 > 0, else 0, where IC025 is the lower 95% bound of the Bayesian information component (since Phase 4, step 4.5). Phase 3 used 1 − 1/*L* for the lower 95% bound *L* of the ROR when *L* > 1, else 0 (0 below three reports or with an empty cell); that rule remains selectable in the configuration |
 | Evidence strength, DrugCentral interactions | by risk level: Contraindicated 1.0, Avoid combination 0.9, Critical 0.9, Significant 0.7, Potentially significant 0.5 |
 | Evidence strength, DrugCentral targets | mechanism-of-action and measured value 1.0; mechanism only 0.9; measured value only 0.7; neither 0.5 |
 | Evidence strength, SIDER side effects | numeric frequency above the placebo arm 1.0; numeric, no placebo arm 0.8; descriptive category only ("rare", "postmarketing") 0.7; no frequency 0.6; numeric, not above placebo 0.5 |
 | Evidence strength, other types | neutral 1.0 (no rule yet: DrugCentral indications, contraindications and classes; SIDER indications) |
 
-**Source dates.** DrugCentral edges use the database timestamp of release 56 (2026-09-02, recency 0.979) and FAERS edges the openFDA release date (2026-10-28, recency 0.989). SIDER's data states no release date; **2015-10-21 is the timestamp of the SIDER 4.1 files, used as a proxy for the release date**, and is recorded on every SIDER edge as `source_date_basis`. At 11.2 years, every SIDER edge sits on the recency floor of 0.5.
+**Source dates.** DrugCentral edges use the database timestamp of release 56 (2026-09-02, recency 0.979) and FAERS edges the openFDA release date (2026-10-28, recency 0.989). SIDER's data states no release date; **2015-10-21 is the timestamp of the SIDER 4.1 files, used as a proxy for the release date**, and is recorded on every SIDER edge as `source_date_basis`. At 11.2 years, every SIDER edge sits on the recency floor (0.5 in Phase 3; 0.7 since Phase 4, see the Phase 4 entry).
 
-**Resulting distributions.** SIDER side effects: 76,636 edges with no frequency, 31,729 with a descriptive category only, 13,007 numeric without a placebo arm, 9,589 above placebo and 1,501 not above placebo; confidence 0.200–0.400 (median 0.240). FAERS: the 449,125 edges with IC025 > 0 score up to 0.494 (90th percentile 0.442, mean 0.259), while the 538,987 edges with IC025 ≤ 0 score 0, so the FAERS median is 0. (Under the Phase 3 ROR rule, 482,806 edges scored up to 0.495 and the FAERS mean was 0.138; the switch is described in Step 3.7 and in the Phase 4 entry.) DrugCentral targets range 0.440–0.881 (median 0.617), interactions 0.440–0.881 (median 0.617), and the rule-less curated types sit at 0.881 (DrugCentral) and 0.400 (SIDER indications).
+**Resulting distributions.** SIDER side effects: 76,636 edges with no frequency, 31,729 with a descriptive category only, 13,007 numeric without a placebo arm, 9,589 above placebo and 1,501 not above placebo; confidence 0.252–0.560 (median 0.336). FAERS: the 449,125 edges with IC025 > 0 score up to 0.494 (90th percentile 0.439, mean 0.255), while the 538,987 edges with IC025 ≤ 0 score 0, so the FAERS median is 0. (Under the Phase 3 ROR rule, 482,806 edges scored up to 0.495 and the FAERS mean was 0.138; the switch is described in Step 3.7 and in the Phase 4 entry.) DrugCentral targets range 0.440–0.881 (median 0.617), interactions 0.440–0.881 (median 0.617), and the rule-less curated types sit at 0.881 (DrugCentral) and 0.560 (SIDER indications).
 
 ### Step 3.6: Validation
 
@@ -147,10 +149,10 @@ Each relationship carries c(e) = w<sub>source</sub> × evidence strength × rece
 
 | `evidence_status` | Definition | Pairs | Confidence > 0 | Mean confidence |
 |---|---|---|---|---|
-| significant | PRR and ROR computed, lower 95% bound of the ROR > 1 | 482,806 | 449,107 | 0.241 |
+| significant | PRR and ROR computed, lower 95% bound of the ROR > 1 | 482,806 | 449,107 | 0.238 |
 | not_significant | *a* ≥ 3, lower 95% bound of the ROR ≤ 1 | 296,399 | 0 | 0 |
 | too_few_reports | *a* = 1–2 | 208,889 | 0 | 0 |
-| not_estimable | *a* ≥ 3 but a cell of the table is empty (in every case *c* = 0: all reports of the term list this drug) | 18 | 18 | 0.415 |
+| not_estimable | *a* ≥ 3 but a cell of the table is empty (in every case *c* = 0: all reports of the term list this drug) | 18 | 18 | 0.304 |
 | exact_zero | *a* = 0 by exact pair search; no edge, kept in `faers_zero_pairs` | 3,493 | (no edge) | (no edge) |
 
 `evidence_status` is defined by the ROR, whereas confidence has been computed from IC025 since Phase 4 (step 4.5). The two are deliberately left to disagree, and the disagreement is a finding rather than an error. **33,699 edges that are significant by the ROR have confidence 0**, because their IC025 is at or below 0; they have few reports (median *a* = 5), and at such counts the information component's shrinkage towards 1, together with its wider credibility interval, puts the lower bound of the observed-to-expected ratio at or below 1. In the other direction, the 18 not-estimable edges, for which the ROR is undefined because cell *c* is empty, receive positive confidence, because the information component needs no empty-cell exception. No edge is positive by IC025 and negative by the ROR among the pairs where both are defined. The contrast quantifies how far the choice of disproportionality statistic alone changes the evidence that reaches the graph's confidence values.
@@ -218,7 +220,7 @@ The carry-over is **bidirectional**. Metformin is the origin of 15 flagged edges
    - from the sulfonylureas: G6PD deficiency anaemia, haemolytic anaemia, hepatic porphyria.
 
    Conversely, metformin's own contraindications appear under all seven of pioglitazone, rosiglitazone, glyburide, glipizide, sitagliptin, repaglinide and saxagliptin: lactic acidosis, radiography with iodinated contrast, and cobalamin deficiency. The pattern is consistent with contraindications from combination-product labels being attributed to every ingredient, and it runs in both directions. The edges are kept as DrugCentral asserts them. 749 are flagged `combination_carryover` with the partner and products that explain them (Step 3.7); that rule is conservative and leaves some carry-over unflagged, including the contrast-radiography edges on metformin's partners. Phase 2 label edges will allow each contraindication to be checked against the single-ingredient label. Six further contraindications overlap the same drug's indications (Step 3.7).
-5. **SIDER recency.** All SIDER edges sit on the recency floor (0.5), with a source date that is a file-timestamp proxy (Step 3.5).
+5. **SIDER recency.** All SIDER edges sit on the recency floor (0.5 in Phase 3, 0.7 since Phase 4), with a source date that is a file-timestamp proxy (Step 3.5).
 6. **Suspected FAERS report clusters (679 flagged edges; 47 terms, 189 drugs; identified in Phase 4).** Some terms have counts concentrated in a group of drugs that must be co-listed on a large share of the term's reports. If drug *i* is on *a*<sub>i</sub> and drug *j* on *a*<sub>j</sub> of a term's *n* reports, at least *a*<sub>i</sub> + *a*<sub>j</sub> − *n* reports list both. Examples:
    - four proton-pump inhibitors on at least 98% of the 797 *renal haemangioma* reports;
    - rheumatoid-arthritis drugs, five vitamins and two corticosteroids (cortisone and the topical desoximetasone) on most reports of *anti-cyclic citrullinated peptide antibody positive*, *rheumatoid factor positive*, *pemphigus* and related terms.

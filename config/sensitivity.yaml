@@ -6,7 +6,7 @@
 # Keys are dotted paths into config/confidence.yaml; values are [low, high]. The baseline is the value
 # in config/confidence.yaml.
 
-version: sensitivity-2026-12-28.3   # .3: ranking constraint on w_source x recency; .2: strengths, recency, cap
+version: sensitivity-2026-12-28.4   # .4: centred on floor 0.7; .3: ranking on w_source x recency; .2: strengths, recency, cap
 seed: 20261228
 
 parameters:
@@ -38,8 +38,10 @@ parameters:
   evidence_strength.SIDER_CAUSES.numeric_not_above_placebo: [0.4, 0.6]
   evidence_strength.default: [0.7, 1.0]      # rule-less types: IN_CLASS, CONTRAINDICATED_IN (and indications)
   # DrugCentral_TARGETS values are not varied: no scored claim uses a TARGETS edge.
-  # recency: half-life 5-20 years; floor from 0.2 to 0.9. Every SIDER edge (11.2 years old) sits on the
-  # floor at the baseline (0.5 ** (11.2 / 10) = 0.46 < 0.5), so the floor sets SIDER's recency directly.
+  # recency: half-life 5-20 years; floor from 0.2 to 0.9 (baseline 0.7 since provisional-2026-12-28.4).
+  # Every SIDER edge (11.2 years old) sits on the floor at the baseline (0.5 ** (11.2 / 10) = 0.46 < 0.7),
+  # so the floor sets SIDER's recency directly; with the other values at baseline, floors below about
+  # 0.62 break the evidence ranking and are inadmissible. The range is kept wide to show that boundary.
   recency.half_life_years: [5.0, 20.0]
   recency.floor: [0.2, 0.9]
 
