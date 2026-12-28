@@ -397,6 +397,10 @@ def edge_identifiers(edge: EdgeStep, a: NodeInfo, b: NodeInfo, cfg: dict) -> lis
     fields = ev["identifiers"].get(edge.type, {}).get(src, ev["default"])
     ids = []
     for f in fields:
+        if f == "@endpoints":     # one assertion per (source, type, node pair)
+            ends = sorted([f"{a.label}:{a.key}", f"{b.label}:{b.key}"])   # independent of traversal order
+            ids.append(f"{src}:{edge.type}:@endpoints:{ends[0]}:{ends[1]}")
+            continue
         v = edge.core.get(f, edge.properties.get(f))
         if v is None:
             raise ValueError(f"edge {edge.core['edge_id']}: identifier property {f!r} missing")

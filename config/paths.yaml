@@ -3,7 +3,7 @@
 # Path lengths are counted in EDGES (relationships) everywhere in this project: a direct interaction is
 # 1 edge; the class-mediated path Drug -> DrugClass - DrugClass <- Drug is 3 edges.
 
-version: paths-2026-12-28
+version: paths-2026-12-28.2   # .2: @endpoints identity for DrugCentral contraindications
 
 # ---------------------------------------------------------------------------------------------------------
 # Evidence identity (step 4.3). Noisy-OR combines paths as independent evidence, so two paths whose
@@ -19,6 +19,11 @@ evidence_identity:
       # A DrugCentral ddi row is loaded once as a class-level edge and, when both classes are single drugs,
       # again as an ingredient-level edge (derived_from = single_drug_class). Both carry the row's ddi_id.
       DrugCentral: [ddi_id]
+    CONTRAINDICATED_IN:
+      # "@endpoints" = one identifier per (source, type, node pair): DrugCentral concepts that normalise to
+      # the same Condition (e.g. "Epilepsy" and "Seizure disorder", 36 drug-condition pairs) are one
+      # assertion by one source, not independent evidence (found in step 4.8).
+      DrugCentral: ["@endpoints"]
   default: [edge_id]   # edge_id is built from the source's own record id (one edge per source assertion)
   # Membership of a DrugClass with is_group = 0 (a class that is one drug, e.g. the DrugCentral DDI class
   # "warfarin") asserts nothing beyond the drug itself, so it contributes no identifier.
