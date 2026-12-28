@@ -31,7 +31,7 @@ All figures are from the logged runs (`logs/kg_*.log`) and `data/processed/kg/va
 | Relationship | Source | Edges | Mean confidence |
 |---|---|---|---|
 | CAUSES | SIDER 4.1 | 132,462 | 0.269 |
-| REPORTED_WITH | FAERS (openFDA 2026-10-28) | 988,112 | 0.138 |
+| REPORTED_WITH | FAERS (openFDA 2026-10-28) | 988,112 | 0.118 |
 | INDICATED_FOR | DrugCentral 56 | 9,606 | 0.881 |
 | INDICATED_FOR | SIDER 4.1 | 11,590 | 0.400 |
 | CONTRAINDICATED_IN | DrugCentral 56 | 19,250 | 0.881 |
@@ -122,7 +122,7 @@ Each relationship carries c(e) = w<sub>source</sub> × evidence strength × rece
 |---|---|
 | w<sub>source</sub> | FDA label 1.0 (reserved for Phase 2 edges), DrugCentral 0.9, SIDER 0.8, FAERS 0.5 |
 | Recency | max(0.5, 0.5<sup>age/10 years</sup>), age from `source_date` to the fixed reference date 2026-12-24 |
-| Evidence strength, FAERS | 1 − 1/*L* for the lower 95% bound *L* of the ROR when *L* > 1, else 0; 0 below three reports or with an empty cell |
+| Evidence strength, FAERS | 1 − 2<sup>−IC025</sup> when IC025 > 0, else 0, where IC025 is the lower 95% bound of the Bayesian information component (since Phase 4, step 4.5). Phase 3 used 1 − 1/*L* for the lower 95% bound *L* of the ROR when *L* > 1, else 0 (0 below three reports or with an empty cell); that rule remains selectable in the configuration |
 | Evidence strength, DrugCentral interactions | by risk level: Contraindicated 1.0, Avoid combination 0.9, Critical 0.9, Significant 0.7, Potentially significant 0.5 |
 | Evidence strength, DrugCentral targets | mechanism-of-action and measured value 1.0; mechanism only 0.9; measured value only 0.7; neither 0.5 |
 | Evidence strength, SIDER side effects | numeric frequency above the placebo arm 1.0; numeric, no placebo arm 0.8; descriptive category only ("rare", "postmarketing") 0.7; no frequency 0.6; numeric, not above placebo 0.5 |
@@ -130,7 +130,7 @@ Each relationship carries c(e) = w<sub>source</sub> × evidence strength × rece
 
 **Source dates.** DrugCentral edges use the database timestamp of release 56 (2026-09-02, recency 0.979) and FAERS edges the openFDA release date (2026-10-28, recency 0.989). SIDER's data states no release date; **2015-10-21 is the timestamp of the SIDER 4.1 files, used as a proxy for the release date**, and is recorded on every SIDER edge as `source_date_basis`. At 11.2 years, every SIDER edge sits on the recency floor of 0.5.
 
-**Resulting distributions.** SIDER side effects: 76,636 edges with no frequency, 31,729 with a descriptive category only, 13,007 numeric without a placebo arm, 9,589 above placebo and 1,501 not above placebo; confidence 0.200–0.400 (median 0.240). FAERS: 482,806 edges with a positive lower ROR bound score up to 0.495 (90th percentile 0.427), while the 505,306 edges with a lower bound at or below 1 or fewer than three reports score 0, so the FAERS median is 0. DrugCentral targets range 0.440–0.881 (median 0.617), interactions 0.440–0.881 (median 0.617), and the rule-less curated types sit at 0.881 (DrugCentral) and 0.400 (SIDER indications).
+**Resulting distributions.** SIDER side effects: 76,636 edges with no frequency, 31,729 with a descriptive category only, 13,007 numeric without a placebo arm, 9,589 above placebo and 1,501 not above placebo; confidence 0.200–0.400 (median 0.240). FAERS: the 449,125 edges with IC025 > 0 score up to 0.494 (90th percentile 0.442, mean 0.259), while the 538,987 edges with IC025 ≤ 0 score 0, so the FAERS median is 0. (Under the Phase 3 ROR rule, 482,806 edges scored up to 0.495 and the FAERS mean was 0.138; the switch is described in Step 3.7 and in the Phase 4 entry.) DrugCentral targets range 0.440–0.881 (median 0.617), interactions 0.440–0.881 (median 0.617), and the rule-less curated types sit at 0.881 (DrugCentral) and 0.400 (SIDER indications).
 
 ### Step 3.6: Validation
 
@@ -138,20 +138,22 @@ Each relationship carries c(e) = w<sub>source</sub> × evidence strength × rece
 
 1. *Warfarin and CYP2C9 inhibitors.* Warfarin has 17 direct ingredient-level interactions with drugs that are either in DrugCentral's *Strong CYP2C9 Inhibitors* class or have a human CYP2C9 activity record. These include fluconazole, ketoconazole, miconazole, voriconazole and amiodarone (*Critical*, confidence 0.793) and gemfibrozil, fluvastatin and ibuprofen (*Significant*, 0.617). Most partners also carry a human CYP2C9 activity record (e.g. an IC50 for fluconazole, a Ki for gemfibrozil).
 2. *Contraindication.* Metformin is contraindicated (DrugCentral, approved tier, confidence 0.881) in lactic acidosis, kidney disease, end-stage renal disease and impaired renal function, the label's principal contraindications. Metformin has 58 DrugCentral contraindication edges in all, and they include concepts that are not contraindications in the label (e.g. "Weight gain finding", "Asthenia"), a property of the source's contraindication list.
-3. *High ROR.* Clozapine–agranulocytosis, a well-established signal, has *a* = 2,085 reports among 126,481 clozapine reports, ROR 21.2 (lower bound 20.3), PRR 20.9 and confidence 0.470. The ten pairs with the highest lower ROR bound (*a* ≥ 20) are device, procedure and indication terms rather than adverse reactions: copper with *REPRODUCTIVE COMPLICATION ASSOCIATED WITH DEVICE* (intrauterine devices), valrubicin with *BLADDER INSTILLATION PROCEDURE*, atosiban with *NORMAL LABOUR*, and nitisinone with *SUCCINYLACETONE INCREASED*, its treatment biomarker. This is the familiar confounding of FAERS disproportionality by indication and product type, and it shows that the FAERS vocabulary needs a term filter before signals are ranked.
+3. *High ROR.* Clozapine–agranulocytosis, a well-established signal, has *a* = 2,085 reports among 126,481 clozapine reports, ROR 21.2 (lower bound 20.3), PRR 20.9, IC025 4.15 and confidence 0.467. The ten pairs with the highest lower ROR bound (*a* ≥ 20) are device, procedure and indication terms rather than adverse reactions: copper with *REPRODUCTIVE COMPLICATION ASSOCIATED WITH DEVICE* (intrauterine devices), valrubicin with *BLADDER INSTILLATION PROCEDURE*, atosiban with *NORMAL LABOUR*, and nitisinone with *SUCCINYLACETONE INCREASED*, its treatment biomarker. This is the familiar confounding of FAERS disproportionality by indication and product type, and it shows that the FAERS vocabulary needs a term filter before signals are ranked.
 4. *Three-edge path through `IN_CLASS`.* From warfarin through *CYP2C9 Substrates* to the *Strong CYP2C9 Inhibitors* and *Strong CYP2C9 Inducers* classes, the graph reaches 17 drugs at a path-confidence product of 0.342 (0.881 × 0.440 × 0.881). Four of them (rifapentine, floxuridine, nicardipine, tolbutamide) have no direct interaction edge with warfarin, which is the case that the class-level design keeps for Phase 4 to score.
 
 ### Step 3.7: Evidence status and data-quality flags
 
-**FAERS evidence status.** Half of the FAERS edges have confidence 0, for reasons that differ and that Phase 4 needs to tell apart. Every `REPORTED_WITH` edge now records its `evidence_status`, and the exact-zero table uses the same vocabulary:
+**FAERS evidence status.** More than half of the FAERS edges (538,987 of 988,112) have confidence 0, for reasons that differ and that Phase 4 needs to tell apart. Every `REPORTED_WITH` edge now records its `evidence_status`, and the exact-zero table uses the same vocabulary:
 
-| `evidence_status` | Definition | Pairs | Mean confidence |
-|---|---|---|---|
-| significant | PRR and ROR computed, lower 95% bound of the ROR > 1 | 482,806 | 0.282 |
-| not_significant | *a* ≥ 3, lower 95% bound of the ROR ≤ 1 | 296,399 | 0 |
-| too_few_reports | *a* = 1–2 | 208,889 | 0 |
-| not_estimable | *a* ≥ 3 but a cell of the table is empty (in every case *c* = 0: all reports of the term list this drug) | 18 | 0 |
-| exact_zero | *a* = 0 by exact pair search; no edge, kept in `faers_zero_pairs` | 3,493 | (no edge) |
+| `evidence_status` | Definition | Pairs | Confidence > 0 | Mean confidence |
+|---|---|---|---|---|
+| significant | PRR and ROR computed, lower 95% bound of the ROR > 1 | 482,806 | 449,107 | 0.241 |
+| not_significant | *a* ≥ 3, lower 95% bound of the ROR ≤ 1 | 296,399 | 0 | 0 |
+| too_few_reports | *a* = 1–2 | 208,889 | 0 | 0 |
+| not_estimable | *a* ≥ 3 but a cell of the table is empty (in every case *c* = 0: all reports of the term list this drug) | 18 | 18 | 0.415 |
+| exact_zero | *a* = 0 by exact pair search; no edge, kept in `faers_zero_pairs` | 3,493 | (no edge) | (no edge) |
+
+`evidence_status` is defined by the ROR, whereas confidence has been computed from IC025 since Phase 4 (step 4.5). The two are deliberately left to disagree, and the disagreement is a finding rather than an error. **33,699 edges that are significant by the ROR have confidence 0**, because their IC025 is at or below 0; they have few reports (median *a* = 5), and at such counts the information component's shrinkage towards 1, together with its wider credibility interval, puts the lower bound of the observed-to-expected ratio at or below 1. In the other direction, the 18 not-estimable edges, for which the ROR is undefined because cell *c* is empty, receive positive confidence, because the information component needs no empty-cell exception. No edge is positive by IC025 and negative by the ROR among the pairs where both are defined. The contrast quantifies how far the choice of disproportionality statistic alone changes the evidence that reaches the graph's confidence values.
 
 **FAERS term filter.** FAERS preferred terms include many that are not adverse reactions: the drug's own indication, devices, procedures, tests and pregnancy itself. Such terms reach extreme disproportionality because they are reported almost only with the products that involve them (Step 3.6). They are flagged, never deleted, by rules in a version-controlled configuration (`config/term_filter.yaml`, version `term-filter-2026-12-24`). Each flag records the rule that fired; no count, statistic or confidence value is changed.
 
@@ -241,7 +243,7 @@ The carry-over is **bidirectional**. Metformin is the origin of 15 flagged edges
   - The **Gamma-Poisson Shrinker** empirical-Bayes geometric mean (**EBGM**, with its lower bound EB05) (DuMouchel 1999, *Am Stat* 53:177–190). It is used by the FDA.
 
   Both shrink observed-to-expected ratios towards 1 when counts are small. Both can be computed from the cells already stored on each edge (*O* = *a*, *E* = *n*<sub>drug</sub> *n*<sub>reaction</sub>/*N*), so no FAERS data need to be fetched again.
-- **Phase 4: non-significant and zero evidence.** 505,306 FAERS edges have confidence 0, now separated by `evidence_status` (296,399 not significant, 208,889 too few reports, 18 not estimable), plus 3,493 exact zeros without edges. Whether any of these should act as weak negative evidence in noisy-OR combination is a Phase 4 decision.
+- **Phase 4: non-significant and zero evidence.** 538,987 FAERS edges have confidence 0: 296,399 not significant and 208,889 with too few reports by `evidence_status`, and 33,699 significant by the ROR but with IC025 ≤ 0 (the 18 not-estimable edges now have positive confidence). There are also 3,493 exact zeros without edges. Whether any of these should act as weak negative evidence in noisy-OR combination is a Phase 4 decision.
 - **Phase 4: calibration.** All confidence parameters, including the neutral evidence strength of rule-less types and the SIDER recency floor (every SIDER edge is on it), are provisional.
 - **DrugCentral contraindications** are pooled across combination products (limitation 4). RxNorm's multi-ingredient products could identify the affected ingredient pairs; FDA label edges from Phase 2 will allow each contraindication to be checked against the single-ingredient label.
 - **Phase 2 integration.** Label-derived `CAUSES`, `CONTRAINDICATED_IN` and `INTERACTS_WITH` edges will be added with `source = FDA label` and sentence-level provenance; they need only Drug, Reaction and Condition keys that already exist in the graph.
