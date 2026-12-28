@@ -185,7 +185,7 @@ def main() -> None:
     for p in scfg["parameters"]:
         log.info("  %-58s baseline %.3f range %s", p, get_param(ccfg, p), scfg["parameters"][p])
     with driver() as d, d.session() as s:
-        edges, tables, _ = S.build(s, pcfg)
+        edges, tables, _ = S.build(s, pcfg, S.load_scoring())
         eidx = dict(zip(edges.edge_id, range(len(edges))))
         model = EdgeModel(load_edges(s, ccfg, eidx), ccfg)
 

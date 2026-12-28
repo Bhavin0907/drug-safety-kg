@@ -1,7 +1,10 @@
 """Phase 4, step 4.8: claim scoring by uncertainty propagation (Novelty 2).
 
   path confidence  C(p) = product of c(e) over the edges of p           (c(e) from confidence.py)
-  claim score      S    = 1 - product over evidence groups g of (1 - C(rep_g))   (noisy-OR)
+  per source s     A_s  = min(1 - prod over s's groups g of (1 - C(rep_g)), cap_s)
+  claim score      S    = 1 - product over sources s of (1 - A_s)       (noisy-OR)
+  cap_s = confidence of s's strongest assertion edge for the claim (config/scoring.yaml per_source_cap;
+  without the cap, S is the noisy-OR over all groups).
 
 Noisy-OR treats its inputs as independent evidence, so it combines de-duplicated evidence groups
 (paths.dedup, config/paths.yaml evidence_identity), never raw paths: a path whose evidence traces to the
@@ -19,7 +22,7 @@ family as index arrays, so that any vector of edge confidences can be scored at 
 sensitivity.py); score_paths() and ClaimTable must agree, which main() checks.
 
 Ablation modes of ClaimTable.score (for sensitivity.py): dedup=False combines every path; combine="max"
-takes the best single path instead of noisy-OR.
+takes the best single path instead of noisy-OR; cap=False drops the per-source cap.
 
 main(): checks, graph-wide scores of both families at the current confidence config, top claims.
 Outputs data/processed/kg/claim_scores.parquet and data/processed/kg/scoring.json; log logs/kg_scoring.log.
@@ -35,16 +38,29 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+import yaml
 
-from src.ingest.common import get_logger, start_logging
+from src.ingest.common import REPO_ROOT, get_logger, start_logging
 from src.kg import paths as P
 from src.kg.common import KG, driver
 
 log = get_logger("kg_scoring")
+SCORING = REPO_ROOT / "config" / "scoring.yaml"
 DIRECT = {  # family: (relationship types, end label, end key, end name)
     "adverse_reaction": (["CAUSES", "REPORTED_WITH"], "Reaction", "pt_key", "pt_name"),
     "contraindication": (["CONTRAINDICATED_IN"], "Condition", "condition_id", "name"),
 }
+
+
+def load_scoring() -> dict:
+    return yaml.safe_load(SCORING.read_text(encoding="utf-8"))
+
+
+def assertion_edge(path: P.Path, scfg: dict) -> P.EdgeStep:
+    a = [e for e in path.edges if e.type in scfg["assertion_types"]]
+    if len(a) != 1:
+        raise ValueError(f"path without exactly one assertion edge: {path.signature}")
+    return a[0]
 
 
 def path_confidence(path: P.Path) -> float:
@@ -58,6 +74,8 @@ def noisy_or(values) -> float:
 @dataclass
 class GroupScore:
     path_confidence: float
+    source: str                         # source of the assertion edge
+    assertion_confidence: float         # c(e) of the assertion edge (the per-source cap candidate)
     representative: str                 # path signature
     edge_ids: list[str]
     evidence_key: list[str]
@@ -70,79 +88,109 @@ class ClaimScore:
     best_path: float
     groups: list[GroupScore]            # sorted by path confidence, highest first
     paths: int
+    per_source: dict                    # source -> {noisy_or, cap, contribution}
 
     def to_dict(self) -> dict:
         return {"score": self.score, "best_path": self.best_path, "paths": self.paths,
-                "groups": [g.__dict__ for g in self.groups]}
+                "per_source": self.per_source, "groups": [g.__dict__ for g in self.groups]}
 
 
-def score_paths(paths: list[P.Path], cfg: dict) -> ClaimScore:
-    """Noisy-OR over the de-duplicated evidence groups of one claim's paths."""
+def score_paths(paths: list[P.Path], cfg: dict, scfg: dict) -> ClaimScore:
+    """Noisy-OR over the de-duplicated evidence groups of one claim's paths, with the per-source cap."""
     groups = []
     for g in P.dedup(paths, cfg):
         r = g.representative
-        groups.append(GroupScore(path_confidence(r), r.signature, [e.core["edge_id"] for e in r.edges], g.key,
-                                 len(g.members)))
+        a = assertion_edge(r, scfg)
+        groups.append(GroupScore(path_confidence(r), a.core["source"], a.components["confidence"], r.signature,
+                                 [e.core["edge_id"] for e in r.edges], g.key, len(g.members)))
     groups.sort(key=lambda g: (-g.path_confidence, g.edge_ids))
+    per = {}
+    for src in sorted({g.source for g in groups}):
+        gs = [g for g in groups if g.source == src]
+        no = noisy_or(g.path_confidence for g in gs)
+        cap = max(g.assertion_confidence for g in gs)
+        per[src] = {"noisy_or": no, "cap": cap, "contribution": min(no, cap) if scfg["per_source_cap"] else no}
     pcs = [g.path_confidence for g in groups]
-    return ClaimScore(noisy_or(pcs), max(pcs, default=0.0), groups, len(paths))
+    return ClaimScore(noisy_or(v["contribution"] for v in per.values()), max(pcs, default=0.0), groups, len(paths),
+                      per)
 
 
-def score_interaction(session, a: P.NodeRef, b: P.NodeRef, cfg: dict) -> ClaimScore:
+def score_interaction(session, a: P.NodeRef, b: P.NodeRef, cfg: dict, scfg: dict) -> ClaimScore:
     ps = P.interaction_paths(session, a, b, cfg)
     if not ps.complete:
         raise RuntimeError(f"incomplete path enumeration for {a} - {b}: {ps.queries}")
-    return score_paths(ps.paths, cfg)
+    return score_paths(ps.paths, cfg, scfg)
 
 
 # ---------------------------------------------------------------- graph-wide claim tables ------------------------
 
+class _Pack:
+    """Evidence items (groups or paths) of all claims, sorted by (claim, source), as index arrays.
+
+    claim, src    claim index and source code of every item
+    edge, start   edge indices of every item's path, concatenated; start offset of each item
+    assertion     edge index of every item's assertion edge
+    claim_start   first item of each claim; cs_start: first item of each (claim, source) block;
+    cs_claim_start: first block of each claim
+    """
+
+    def __init__(self, items: list[tuple[int, int, list[int], int]], n_claims: int):
+        items = sorted(items, key=lambda x: (x[0], x[1]))
+        self.claim = np.array([x[0] for x in items], dtype=np.int64)
+        self.src = np.array([x[1] for x in items], dtype=np.int64)
+        lens = np.array([len(x[2]) for x in items], dtype=np.int64)
+        self.start = np.concatenate([[0], np.cumsum(lens)[:-1]])
+        self.edge = np.array([i for x in items for i in x[2]], dtype=np.int64)
+        self.assertion = np.array([x[3] for x in items], dtype=np.int64)
+        self.claim_start = np.searchsorted(self.claim, np.arange(n_claims))
+        new = np.ones(len(items), dtype=bool)
+        new[1:] = (self.claim[1:] != self.claim[:-1]) | (self.src[1:] != self.src[:-1])
+        self.cs_start = np.flatnonzero(new)
+        self.cs_claim_start = np.searchsorted(self.claim[self.cs_start], np.arange(n_claims))
+        if len(np.unique(self.claim)) != n_claims:
+            raise ValueError("a claim without evidence")
+
+    def score(self, conf: np.ndarray, combine: str, cap: bool) -> np.ndarray:
+        pc = np.multiply.reduceat(conf[self.edge], self.start)      # path confidence = product along the chain
+        if combine == "max":
+            return np.maximum.reduceat(pc, self.claim_start)
+        if combine != "noisy_or":
+            raise ValueError(combine)
+        if not cap:
+            return 1.0 - np.multiply.reduceat(1.0 - pc, self.claim_start)
+        per_src = 1.0 - np.multiply.reduceat(1.0 - pc, self.cs_start)
+        per_src = np.minimum(per_src, np.maximum.reduceat(conf[self.assertion], self.cs_start))
+        return 1.0 - np.multiply.reduceat(1.0 - per_src, self.cs_claim_start)
+
+    def counts(self) -> np.ndarray:
+        return np.diff(np.append(self.claim_start, len(self.claim)))
+
+
 class ClaimTable:
     """All claims of one family as index arrays over an edge universe.
 
-    claims       DataFrame, one row per claim (family, a_key, a_name, b_key, b_name)
-    group_claim  claim index of every evidence group (sorted)
-    gpos_edge    edge index of every edge position of every group's representative, grouped by group
-    gpos_start   start offset of each group in gpos_edge
-    path_claim, ppos_edge, ppos_start: the same over every path (no de-duplication)
+    claims  DataFrame, one row per claim (family, a_key, a_name, b_key, b_name, ...)
+    g, p    _Pack of the de-duplicated evidence groups (representative paths) and of every path
+    Items are (claim index, source code, edge indices of the path, edge index of the assertion edge).
     """
 
-    def __init__(self, claims: pd.DataFrame, groups: list[tuple[int, list[int]]], allpaths: list[tuple[int, list[int]]]):
+    def __init__(self, claims: pd.DataFrame, groups: list, allpaths: list, cap: bool = True):
         self.claims = claims.reset_index(drop=True)
-        self.group_claim, self.gpos_edge, self.gpos_start = self._pack(groups)
-        self.path_claim, self.ppos_edge, self.ppos_start = self._pack(allpaths)
-        self.claim_start_g = np.searchsorted(self.group_claim, np.arange(len(self.claims)))
-        self.claim_start_p = np.searchsorted(self.path_claim, np.arange(len(self.claims)))
-        if len(np.unique(self.group_claim)) != len(self.claims):
-            raise ValueError("a claim without evidence groups")
+        self.g, self.p = _Pack(groups, len(self.claims)), _Pack(allpaths, len(self.claims))
+        self.cap = cap
 
-    @staticmethod
-    def _pack(items):
-        items = sorted(items, key=lambda x: x[0])
-        claim = np.array([c for c, _ in items], dtype=np.int64)
-        lens = np.array([len(e) for _, e in items], dtype=np.int64)
-        start = np.concatenate([[0], np.cumsum(lens)[:-1]])
-        edge = np.array([i for _, e in items for i in e], dtype=np.int64)
-        return claim, edge, start
-
-    def score(self, conf: np.ndarray, dedup: bool = True, combine: str = "noisy_or") -> np.ndarray:
+    def score(self, conf: np.ndarray, dedup: bool = True, combine: str = "noisy_or", cap: bool | None = None) -> np.ndarray:
         """Claim scores for edge confidences `conf` (indexed like the edge universe)."""
-        if dedup:
-            claim, edge, start, cstart = self.group_claim, self.gpos_edge, self.gpos_start, self.claim_start_g
-        else:
-            claim, edge, start, cstart = self.path_claim, self.ppos_edge, self.ppos_start, self.claim_start_p
-        pc = np.multiply.reduceat(conf[edge], start)          # path confidence = product along the chain
-        if combine == "noisy_or":
-            return 1.0 - np.multiply.reduceat(1.0 - pc, cstart)
-        if combine == "max":
-            return np.maximum.reduceat(pc, cstart)
-        raise ValueError(combine)
+        return (self.g if dedup else self.p).score(conf, combine, self.cap if cap is None else cap)
 
     def n_groups(self) -> np.ndarray:
-        return np.diff(np.append(self.claim_start_g, len(self.group_claim)))
+        return self.g.counts()
 
     def n_paths(self) -> np.ndarray:
-        return np.diff(np.append(self.claim_start_p, len(self.path_claim)))
+        return self.p.counts()
+
+    def n_sources(self) -> np.ndarray:
+        return np.diff(np.append(self.g.cs_claim_start, len(self.g.cs_start)))
 
 
 EDGES_Q = """
@@ -163,7 +211,8 @@ def edge_universe(session, types: list[str]) -> pd.DataFrame:
     return df
 
 
-def interaction_table(session, cfg: dict, eidx: dict[str, int]) -> tuple[ClaimTable, dict]:
+def interaction_table(session, cfg: dict, scfg: dict, eidx: dict[str, int], srcs: dict[str, int]
+                      ) -> tuple[ClaimTable, dict]:
     pairs = defaultdict(list)
     for shape in P.interaction_shapes(cfg):
         for pat in shape.patterns:
@@ -175,17 +224,19 @@ def interaction_table(session, cfg: dict, eidx: dict[str, int]) -> tuple[ClaimTa
     for i, (k, ps) in enumerate(sorted(pairs.items())):
         claims.append({"family": "interaction", "a_key": k[0], "a_name": ps[0].nodes[0].name, "b_key": k[1],
                        "b_name": ps[0].nodes[-1].name})
-        for g in P.dedup(ps, cfg):
-            groups.append((i, [eidx[e.core["edge_id"]] for e in g.representative.edges]))
-        for p in ps:
-            allp.append((i, [eidx[e.core["edge_id"]] for e in p.edges]))
+        def item(p):
+            a = assertion_edge(p, scfg)
+            return (i, srcs[a.core["source"]], [eidx[e.core["edge_id"]] for e in p.edges], eidx[a.core["edge_id"]])
+        groups.extend(item(g.representative) for g in P.dedup(ps, cfg))
+        allp.extend(item(p) for p in ps)
         kinds.append(",".join(sorted({p.shape for p in ps})))
     c = pd.DataFrame(claims)
     c["shapes"] = kinds
-    return ClaimTable(c, groups, allp), pairs
+    return ClaimTable(c, groups, allp, scfg["per_source_cap"]), pairs
 
 
-def direct_table(session, family: str, cfg: dict, eidx: dict[str, int]) -> ClaimTable:
+def direct_table(session, family: str, cfg: dict, scfg: dict, eidx: dict[str, int], srcs: dict[str, int]
+                 ) -> ClaimTable:
     """Claims supported by single edges between the two nodes. Evidence groups follow
     config/paths.yaml evidence_identity: by default every edge is its own group; "@endpoints" puts one
     source's edges between the same two nodes into one group (representative: lowest edge_id, the
@@ -207,28 +258,33 @@ def direct_table(session, family: str, cfg: dict, eidx: dict[str, int]) -> Claim
     df["claim"] = df.groupby(["a_key", "b_key"], sort=False).ngroup()
     claims = df.drop_duplicates("claim")[["claim", "a_key", "a_name", "b_key", "b_name"]].sort_values("claim")
     claims.insert(0, "family", family)
+    if not set(types) <= set(scfg["assertion_types"]):
+        raise SystemExit(f"{family}: {types} must be assertion types in config/scoring.yaml")
     reps = df.drop_duplicates(["claim", "ident"])           # sorted by edge_id within each claim
-    groups = list(zip(reps.claim.tolist(), [[eidx[e]] for e in reps.edge_id]))
-    allp = list(zip(df.claim.tolist(), [[eidx[e]] for e in df.edge_id]))
-    t = ClaimTable(claims.drop(columns="claim"), groups, allp)
+
+    def items(d):
+        ix = [eidx[e] for e in d.edge_id]
+        return [(c, srcs[s], [i], i) for c, s, i in zip(d.claim.tolist(), d.source.tolist(), ix)]
+    t = ClaimTable(claims.drop(columns="claim"), items(reps), items(df), scfg["per_source_cap"])
     t.claims["sources"] = df.groupby("claim").source.agg(lambda s: ",".join(sorted(set(s)))).sort_index().to_numpy()
     return t
 
 
-def build(session, cfg: dict) -> tuple[pd.DataFrame, dict[str, ClaimTable], dict]:
-    """Edge universe and the claim tables of both families."""
+def build(session, cfg: dict, scfg: dict) -> tuple[pd.DataFrame, dict[str, ClaimTable], dict]:
+    """Edge universe and the claim tables of all families."""
     edges = edge_universe(session, ["INTERACTS_WITH", "IN_CLASS"] + [t for ts, *_ in DIRECT.values() for t in ts])
     eidx = dict(zip(edges.edge_id, range(len(edges))))
+    srcs = {s: i for i, s in enumerate(sorted(edges.source.unique()))}
     t0 = time.time()
-    inter, pairs = interaction_table(session, cfg, eidx)
+    inter, pairs = interaction_table(session, cfg, scfg, eidx, srcs)
     log.info("interaction claims: %d pairs, %d paths, %d evidence groups (%.1fs)", len(inter.claims),
-             len(inter.path_claim), len(inter.group_claim), time.time() - t0)
+             len(inter.p.claim), len(inter.g.claim), time.time() - t0)
     tables = {"interaction": inter}
     for fam in DIRECT:
         t0 = time.time()
-        tables[fam] = direct_table(session, fam, cfg, eidx)
+        tables[fam] = direct_table(session, fam, cfg, scfg, eidx, srcs)
         log.info("%s claims: %d node pairs, %d edges (%.1fs)", fam, len(tables[fam].claims),
-                 len(tables[fam].group_claim), time.time() - t0)
+                 len(tables[fam].g.claim), time.time() - t0)
     return edges, tables, pairs
 
 
@@ -237,8 +293,15 @@ def scored(t: ClaimTable, conf: np.ndarray) -> pd.DataFrame:
     df["score"] = t.score(conf)
     df["best_path"] = t.score(conf, combine="max")
     df["score_no_dedup"] = t.score(conf, dedup=False)
-    df["groups"], df["paths"] = t.n_groups(), t.n_paths()
+    df["score_no_cap"] = t.score(conf, cap=False)
+    df["groups"], df["paths"], df["sources_n"] = t.n_groups(), t.n_paths(), t.n_sources()
     return df
+
+
+def topset(x: np.ndarray, k: int) -> np.ndarray:
+    """Indices of the top-k scores, with every claim tied with the k-th score included."""
+    thr = np.partition(x, len(x) - k)[len(x) - k]
+    return np.flatnonzero(x >= thr - 1e-12)
 
 
 def top(df: pd.DataFrame, n: int = 20) -> list[dict]:
@@ -250,13 +313,16 @@ def top(df: pd.DataFrame, n: int = 20) -> list[dict]:
 
 def main() -> None:
     start_logging(log)
-    cfg = P.load_config()
+    cfg, scfg = P.load_config(), load_scoring()
+    log.info("scoring config %s: per-source cap %s; assertion types %s", scfg["version"], scfg["per_source_cap"],
+             scfg["assertion_types"])
     with driver() as d, d.session() as s:
-        edges, tables, pairs = build(s, cfg)
+        edges, tables, pairs = build(s, cfg, scfg)
         conf = edges.confidence.to_numpy(float)
         if np.isnan(conf).any():
             raise SystemExit("edges without confidence: run confidence.py")
-        out, rep = [], {"paths_config": cfg["version"], "confidence_params": None, "families": {}}
+        out, rep = [], {"paths_config": cfg["version"], "scoring_config": scfg, "confidence_params": None,
+                        "families": {}}
         rep["confidence_params"] = s.run("MATCH ()-[e:INTERACTS_WITH]->() RETURN e.confidence_params AS v LIMIT 1"
                                          ).single()["v"]
 
@@ -270,7 +336,7 @@ def main() -> None:
         idx = inter.set_index(["a_key", "b_key"])
         examples = []
         for a, b in refs:
-            cs = score_interaction(s, a, b, cfg)
+            cs = score_interaction(s, a, b, cfg, scfg)
             k = tuple(sorted([a.key, b.key]))
             row = idx.loc[k]
             assert abs(cs.score - row.score) < 1e-12 and abs(cs.best_path - row.best_path) < 1e-12, (a, b)
@@ -278,9 +344,9 @@ def main() -> None:
             assert cs.best_path - 1e-15 <= cs.score <= 1.0
             if len(examples) < len(names):
                 examples.append({"pair": [row.a_name, row.b_name]} | cs.to_dict())
-                log.info("%s - %s: score %.4f from %d groups (%d paths): %s", row.a_name, row.b_name, cs.score,
-                         len(cs.groups), cs.paths, [(round(g.path_confidence, 4), g.representative, g.members)
-                                                    for g in cs.groups])
+                log.info("%s - %s: score %.4f from %d groups (%d paths): %s; per source %s", row.a_name, row.b_name,
+                         cs.score, len(cs.groups), cs.paths, [(round(g.path_confidence, 4), g.representative, g.members)
+                                                              for g in cs.groups], cs.per_source)
         log.info("check: single-claim scorer equals graph-wide table on %d pairs", len(refs))
         rep["examples"] = examples
 
@@ -293,7 +359,7 @@ def main() -> None:
                 r = df.iloc[i]
                 ps = P.enumerate_paths(s, P.NodeRef("Drug", r.a_key), P.NodeRef(label, r.b_key), max_edges=1,
                                        rel_types=types)
-                cs = score_paths(ps.paths, cfg)
+                cs = score_paths(ps.paths, cfg, scfg)
                 assert ps.complete and abs(cs.score - r.score) < 1e-12 and len(cs.groups) == r.groups, (fam, r.a_name,
                                                                                                          r.b_name)
             log.info("check: single-claim scorer equals graph-wide table on %d %s claims", len(pick), fam)
@@ -304,15 +370,19 @@ def main() -> None:
         one = df.groups == 1
         assert np.allclose(df.score[one], df.best_path[one], atol=1e-12)
         assert (df.score_no_dedup >= df.score - 1e-12).all()
+        assert (df.score_no_cap >= df.score - 1e-12).all()
         pos = df[df.score > 0]
         multi = pos[pos.groups > 1]
         inflated = (df.score_no_dedup > df.score + 1e-12)
+        capped = (df.score_no_cap > df.score + 1e-12)
         fam = {"claims": len(df), "claims_score_gt_0": len(pos), "multi_group_claims": len(multi),
                "noisy_or_above_best_path": int((pos.score > pos.best_path + 1e-12).sum()),
                "score_quantiles": {q: round(float(pos.score.quantile(q)), 4) for q in [.1, .5, .9, .99]},
                "max_score": round(float(df.score.max()), 4),
                "claims_inflated_without_dedup": int(inflated.sum()),
                "max_inflation_without_dedup": round(float((df.score_no_dedup - df.score).max()), 4),
+               "claims_lowered_by_source_cap": int(capped.sum()),
+               "max_lowering_by_source_cap": round(float((df.score_no_cap - df.score).max()), 4),
                "top20": top(df)}
         if "sources" in df:
             fam["claims_by_sources"] = pos.sources.value_counts().to_dict()
@@ -324,6 +394,26 @@ def main() -> None:
                  "would score higher (max +%.4f)", name, len(df), len(pos), len(multi), fam["noisy_or_above_best_path"],
                  *[pos.score.quantile(q) for q in [.1, .5, .9]], df.score.max(), inflated.sum(),
                  fam["max_inflation_without_dedup"])
+        if capped.any():
+            k = {}
+            for n in (20, 100, 1000):
+                a, b = topset(df.score.to_numpy(), n), topset(df.score_no_cap.to_numpy(), n)
+                k[n] = {"jaccard_with_vs_without_cap": round(len(np.intersect1d(a, b)) / len(np.union1d(a, b)), 4),
+                        "set_size_with_cap": len(a), "set_size_without_cap": len(b)}
+            a100 = df.iloc[topset(df.score.to_numpy(), 100)]
+            b100 = df.iloc[topset(df.score_no_cap.to_numpy(), 100)]
+            fam["source_cap_top_k"] = k
+            fam["top100_composition"] = {
+                "with_cap": {"claims": len(a100), "groups": a100.groups.value_counts().sort_index().to_dict(),
+                             "shapes": a100.shapes.value_counts().to_dict(),
+                             "min_score": round(float(a100.score.min()), 4)},
+                "without_cap": {"claims": len(b100), "groups": b100.groups.value_counts().sort_index().to_dict(),
+                                "shapes": b100.shapes.value_counts().to_dict(),
+                                "min_score": round(float(b100.score_no_cap.min()), 4)}}
+            log.info("%s: per-source cap lowers %d claims (max -%.4f); top-k with vs without the cap: %s", name,
+                     capped.sum(), fam["max_lowering_by_source_cap"], k)
+            log.info("    top 100 with cap: %s", fam["top100_composition"]["with_cap"])
+            log.info("    top 100 without cap: %s", fam["top100_composition"]["without_cap"])
         for t in fam["top20"]:
             log.info("    %.4f  best path %.4f  groups %d  %s  %s", t["score"], t["best_path"], t["groups"], t["claim"],
                      t.get("shapes", t.get("sources")))

@@ -1,0 +1,21 @@
+# Claim scoring (Phase 4, step 4.8; Novelty 2).  Read by src/kg/scoring.py.
+#
+#   path confidence  C(p) = product of c(e) along the path
+#   per source s     A_s  = min( noisy-OR of C over s's evidence groups , cap_s )      (cap if enabled)
+#   claim score      S    = noisy-OR of A_s over sources
+#
+# A group's source is the source of its assertion edge: the one edge of an assertion type on the path
+# (the INTERACTS_WITH edge of a class-mediated path; the edge itself for a direct path).
+
+version: scoring-2026-12-28
+
+assertion_types: [INTERACTS_WITH, CAUSES, REPORTED_WITH, CONTRAINDICATED_IN]
+
+# Per-source cap (decision 2026-12-28): several assertions by one source about one claim combine to at
+# most what a single direct edge from that source would contribute. cap_s is the confidence of s's
+# strongest assertion edge for the claim, i.e. the confidence of a direct edge carrying that assertion
+# (class membership edges are not in it). Class membership must not multiply one curator's assertion:
+# DrugCentral rows for a drug's many classes are one database's view, not independent evidence. Evidence
+# from different sources still combines by noisy-OR. Applies to every family; only interactions have
+# several groups from one source.
+per_source_cap: true
