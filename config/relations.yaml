@@ -1,0 +1,43 @@
+# Phase 2 step 2.6: relation rules for FDA label sentences. Used by src/extract/relations.py.
+# Rules come from the Phase 2 plan (§1, §5) and annotation guidelines §5. Changes made after
+# looking at gold annotations are made on the calibration half only and recorded below.
+
+version: 2
+changelog:
+  - "v1 (2026-12-29): initial rules written from the plan and guidelines §5, before scoring on the gold set."
+  - "v2 (2026-12-29, from the calibration half only): mentions inside cross-references, parenthetical abbreviations of
+     the preceding long form and boxed-warning titles are not mentions (guidelines §4.7); a contraindicated combination
+     needs combination wording, and the object of 'hypersensitivity to' is an allergen, not a partner (§5.1)."
+
+# Sections whose reactions are stated risks of the label drug (CAUSES, guidelines §5.2).
+risk_sections: [adverse_reactions, boxed_warning, warnings_and_cautions, warnings, precautions]
+
+# A sentence in a risk section is an interaction statement when it names a partner drug or class
+# and one of these cues; its reactions then become OUTCOME_OF the partner (guidelines §5.3).
+interaction_cues: ['co-?administ', 'concomitant', 'coadminist', 'in combination with', 'combined with',
+                   'together with', 'given with', 'taken with', 'used with', 'interact', 'with the use of']
+
+# Contraindications: a partner drug or class is a contraindicated combination only if the sentence
+# has combination wording (interaction_cues or these), and never inside 'hypersensitivity to ...'.
+contraindication_combination_cues: ['contraindicated (?:for use )?(?:with|in combination)', 'with (?:the )?concomitant', 'while (?:taking|receiving|on)',
+                                    'in patients (?:taking|receiving|treated with)', '(?:taking|receiving) (?:\w+ ){0,3}(?:within|in the past)']
+allergen_scope: '\bhypersensitiv\w*(?: reactions?)? to\b'
+
+# ddi_type cues, sentence level, chosen in the order advise > effect > mechanism > int (guidelines §5.3).
+ddi_type:
+  advise: ['\bavoid', 'not (?:be )?recommended', '\bshould\b', '\bmust\b', 'do not', 'contraindicated',
+           '\bcaution', '\bconsider', '\bmonitor', '(?:reduce|adjust|decrease|lower|increase|modify) (?:the )?(?:\w+ )?(?:dose|dosage)',
+           '(?:dose|dosage) (?:reduction|adjustment|modification)', '\brecommend', 'not advised', 'is required', 'discontinue']
+  effect: ['risk of', 'potentiat', '\benhanc', '\badditive', 'synergis', 'pharmacodynamic', 'effect(?:s)? of', 'increase(?:s|d)? the (?:\w+ ){0,2}effect',
+           'bleeding', 'toxicity', 'hypotension', 'hypoglyc', 'serotonin syndrome', 'qt']
+  mechanism: ['\bauc\b', '\bcmax\b', 'concentration', 'plasma level', 'serum level', 'blood level', 'exposure',
+              'clearance', 'half-?life', 'metabol', 'absorption', 'bioavailability', 'pharmacokinetic', '\blevels?\b',
+              'elimination', 'excretion']
+
+# Target relations (mechanism and interaction sections): verb cue in the target's clause.
+target_cues:
+  INHIBITS: ['inhibit', '\bblock', 'antagoni', '\bbind', 'suppress']
+  INDUCES: ['\binduc']
+  METABOLIZED_BY: ['metaboli', 'substrate', 'cleared by', 'biotransform']
+# when a clause has several target cues, the first listed wins
+target_priority: [METABOLIZED_BY, INDUCES, INHIBITS]
