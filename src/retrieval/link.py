@@ -18,7 +18,13 @@ link records its method and score, so later steps and the output can tell a dict
                 drug names with rapidfuzz ratio; accepted at or above the PROVISIONAL threshold.
   4 embedding   what is still left of a phrase is embedded with SapBERT (the Phase 2 model, pinned
                 revision) and compared with the non-drug dictionary keys whose ids resolve to graph
-                nodes; the top key is accepted at or above the PROVISIONAL threshold, top_k kept.
+                nodes; the top key is accepted at or above the PROVISIONAL threshold, top_k kept, and the
+                best reaction and best condition keys are each accepted if they reach it (a phrase may be
+                read both ways). A dictionary span read only as a condition, or only as a reaction, also
+                gets the best key of the other type ("bleeding" -> haemorrhage), unless a Phase 2 rule
+                removed that reading of the span.
+  direction     a direction word before a reaction ("raise blood pressure") adds the directional MedDRA
+                term ("blood pressure increased") when it is a key; the neutral reading is kept.
 
 Identifiers are resolved to node keys as in step 5.1 (corpus.resolve). A Target mention that resolves
 to human and non-human targets keeps the human ones (the dropped ones are recorded). For every Drug link
@@ -190,6 +196,47 @@ class Linker:
                                 lab, nk, nk is not None, variant_rule=rule, candidates=list(cands)))
         return out
 
+    def _embed(self, s: int, e: int, text: str, only: set[str] | None = None) -> list[Link]:
+        """SapBERT links for a phrase: the overall best key and the best key of each `per_type` type, if
+        they reach the threshold; with `only`, just the best key of each type in `only`."""
+        emb = self.lc["embedding"]
+        model, keys, V, key_types = self._embedding()
+        q = model.encode([text], normalize_embeddings=True, convert_to_numpy=True)[0]
+        sims = V @ q
+        order = np.argsort(-sims, kind="stable")
+        cands = [(keys[i], round(float(sims[i]), 4)) for i in order[:emb["top_k"]]]
+        accept = []                                       # (key, score, types)
+        if only is None and cands[0][1] >= emb["threshold"]:
+            accept.append((cands[0][0], cands[0][1], key_types[cands[0][0]] & EMB_TYPES))
+        for t in (only if only is not None else emb["per_type"]):
+            i = next((i for i in order if t in key_types[keys[i]]), None)
+            if i is not None and sims[i] >= emb["threshold"]:
+                accept.append((keys[i], round(float(sims[i]), 4), {t}))
+        out = []
+        for k, sc, types in accept:
+            out += [l for l in self._links_for(s, e, text, k, "embedding", sc, cands=cands, types=types) if l.in_graph]
+        return out
+
+    def _other_reading(self, links: list[Link], suppressed: list[dict]) -> list[Link]:
+        """A dictionary span read only as a condition (or only as a reaction) also gets the best SapBERT key
+        of the other type, if it reaches the threshold: "bleeding" is a DrugCentral condition, while the
+        MedDRA term is haemorrhage. Same principle as `per_type` for leftover phrases. A reading that a
+        Phase 2 false-positive rule removed from this span is never brought back (e.g. "pregnancy" as a
+        reaction, pregnancy_not_outcome), as in Phase 2's own normalisation."""
+        removed = {(x["start"], x["end"], x["entity_type"]) for x in suppressed}
+        pair = set(self.lc["embedding"]["per_type"])
+        by_span: dict[tuple, set] = {}
+        for l in links:
+            if l.method.startswith("dictionary"):
+                by_span.setdefault((l.start, l.end, l.text), set()).add(l.entity_type)
+        out = []
+        for (s, e, text), types in by_span.items():
+            have = types & pair
+            want = {t for t in pair - have if (s, e, t) not in removed}
+            if len(have) == 1 and types <= pair and want:
+                out += self._embed(s, e, text, only=want)
+        return out
+
     def _direction(self, query: str, links: list[Link]) -> list[Link]:
         """'raise blood pressure' -> also 'blood pressure increased', if that is a reaction key."""
         dc = self.lc["direction"]
@@ -247,7 +294,8 @@ class Linker:
         for r in M.itertuples(index=False) if len(M) else []:
             covered.append((r.span_start, r.span_end))
             if r.suppressed:
-                suppressed.append({"text": r.text, "entity_type": r.entity_type, "rule": r.rule})
+                suppressed.append({"text": r.text, "entity_type": r.entity_type, "rule": r.rule,
+                                   "start": r.span_start, "end": r.span_end})
                 continue
             method = "dictionary_case_relaxed" if r.relaxed else "dictionary"
             links += self._links_for(r.span_start, r.span_end, r.text, r.key, method, 1.0, types={r.entity_type})
@@ -281,26 +329,11 @@ class Linker:
                 groups.append(g)
             for g in groups:
                 gs, ge = g[0][0], g[-1][1]
-                gtext = query[gs:ge]
-                model, keys, V, key_types = self._embedding()
-                q = model.encode([gtext], normalize_embeddings=True, convert_to_numpy=True)[0]
-                sims = V @ q
-                order = np.argsort(-sims, kind="stable")
-                cands = [(keys[i], round(float(sims[i]), 4)) for i in order[:emb["top_k"]]]
-                accept = []                                   # (key, score, types)
-                if cands[0][1] >= emb["threshold"]:
-                    accept.append((cands[0][0], cands[0][1], key_types[cands[0][0]] & EMB_TYPES))
-                for t in emb["per_type"]:                     # best reaction and best condition reading
-                    i = next((i for i in order if t in key_types[keys[i]]), None)
-                    if i is not None and sims[i] >= emb["threshold"]:
-                        accept.append((keys[i], round(float(sims[i]), 4), {t}))
-                new = []
-                for k, sc, types in accept:
-                    new += [l for l in self._links_for(gs, ge, gtext, k, "embedding", sc, cands=cands, types=types)
-                            if l.in_graph]
+                new = self._embed(gs, ge, query[gs:ge])
                 links += new
                 if not new:
-                    unlinked.append(gtext)
+                    unlinked.append(query[gs:ge])
+        links += self._other_reading(links, suppressed)
         links += self._direction(query, links)
 
         # one link per (span, node): several ids of one key often resolve to the same node

@@ -76,7 +76,13 @@ Label effective dates range from 2019-12-18 to 2027-01-01; 47 passages come from
 
 85,643 passages (79.7%) mention at least one graph node besides their own label's drug; the other 21,754 can be retrieved only through text similarity, never through a graph link. Drug mentions outside the graph (7,988 links) name drugs outside the SIDER-based drug universe. Ambiguity is concentrated in classes and targets. In DrugClass it mostly reflects one concept held in several vocabularies: *MAO inhibitors* resolves to the FDA class, the MeSH class and the DrugCentral DDI class of the same name. In Target it reflects several organisms: *renin* resolves to six DrugCentral targets.
 
-*Identifier mismatch, found and fixed in step 5.3.* Phase 2 names a DrugCentral DDI class by its numeric `drug_class_id` (e.g. `dc_ddiclass:7740`), whereas Phase 3 keys the class node by its name (`dc_ddiclass:Monoamine Oxidase Inhibitors`). In the first build of the corpus, all 2,263 mentions of DDI classes therefore failed to resolve. These are the classes that carry DrugCentral's class-level interaction assertions, so a question about *MAO inhibitors* would have missed exactly the edges that answer it. The resolver now maps one form to the other through the DrugCentral class table, and every DrugClass link resolves. Phase 2 outputs are unchanged. The figures above are from the corrected build. A span typed both as a condition and as a reaction (such as *diarrhea*) is linked as both, and the query intent decides which link a claim uses. Passages are not loaded into Neo4j, so the graph schema is unchanged.
+*Identifier mismatch, found and fixed in step 5.3.* Phase 2 names a DrugCentral DDI class by its numeric `drug_class_id` (e.g. `dc_ddiclass:7740`), whereas Phase 3 keys the class node by its name (`dc_ddiclass:Monoamine Oxidase Inhibitors`). In the first build of the corpus, all 2,263 mentions of DDI classes therefore failed to resolve. These are the classes that carry DrugCentral's class-level interaction assertions, so a question about *MAO inhibitors* would have missed exactly the edges that answer it. The resolver now maps one form to the other through the DrugCentral class table, and every DrugClass link resolves. Phase 2 outputs are unchanged. The figures above are from the corrected build.
+
+This was a silent failure. Nothing raised an error and no count looked implausible: the 2,263 links were stored with `in_graph = false`, like the drug mentions that genuinely lie outside the drug universe. The cost would have shown only as absent evidence, for exactly the class-level questions the graph was built to answer: the class-mediated interaction shape of Phase 4 (Novelty 2) starts from these nodes. It was found only because a development question about *MAO inhibitors* was checked against node keys looked up independently in the graph. Two lessons carry into the rest of the phase. First, an identifier that fails to resolve must be counted by cause (outside the universe, or not matched), not merely flagged. Second, every link stage is checked against expectations derived independently of its output.
+
+The corpus report now counts unresolved identifiers by scheme. After the fix, two causes remain:
+- **7,988 drug links** name drugs outside the drug universe.
+- **1,985 condition links** carry a MedDRA term from SIDER's indication table that has no Condition node: 73 terms, such as *epistaxis* and *fall*. None of these terms survives the Phase 3 load filters. 52 terms (1,405 links) appear in SIDER only as `NLP_precondition` rows, which Phase 3 excluded on purpose because they are not indications (Phase 3, decision 4). The other 21 (580 links) occur only with drugs outside the universe. These are deliberate exclusions, not a mismatch. 1,977 of the 1,985 spans are also linked as reactions. A span typed both as a condition and as a reaction (such as *diarrhea*) is linked as both, and the query intent decides which link a claim uses. Passages are not loaded into Neo4j, so the graph schema is unchanged.
 
 ### Step 5.2: Dense and BM25 indexes
 
@@ -113,10 +119,36 @@ The development questions also show that the linker reports what it cannot link:
 - *isotretinoin* resolves to its RxNorm identifier and is reported as outside the graph, instead of being matched to acitretin;
 - *rofecoxib* and *cerivastatin* are reported as graph drugs without label passages.
 
-One borderline link, *less effective* → *product ineffective* (0.76), turns an interaction question (*Is clopidogrel less effective with omeprazole?*) into one that also names a reaction. The intent rules of step 5.4 must weigh the two drugs above that link.
+One borderline link, *less effective* → *product ineffective* (0.76), turns an interaction question (*Is clopidogrel less effective with omeprazole?*) into one that also names a reaction. Step 5.4 settles this with the two-drug rule.
+
+### Step 5.4: Query intent and hop estimate
+
+**Intent.** A question's intent is the kind of drug safety fact it asks for: an interaction, an adverse reaction, a contraindication or a mechanism of action. It is estimated by rules (`src/retrieval/intent.py`), because no labelled questions exist to learn from except the Phase 6 gold set, which must not be used for training. Two kinds of evidence vote:
+- cue patterns in the question (for example *side effects*, *patients with*, *how does … work*);
+- the types of the linked entities. A reaction votes for adverse reaction, a condition for contraindication and a target for mechanism. A span read both as a reaction and as a condition, such as *asthma*, splits its vote.
+
+The intent distribution p(i | q) is the normalised vote. It is a distribution rather than a single label because some questions are genuinely mixed: *propranolol and asthma*, with no cue, receives 0.5 adverse reaction and 0.5 contraindication. A question with no vote at all receives the uniform distribution and is flagged.
+
+**Two-drug rule.** A question naming two drug-side entities (drugs or drug classes) is an interaction question, even when it also names a reaction term, and all probability goes to interaction. The reason is that reduced efficacy, or a reaction that arises from the combination, is an outcome of the interaction, not an adverse reaction of either drug alone. *Is clopidogrel less effective with omeprazole?* therefore receives p(interaction) = 1 despite its reaction link. The votes the rule overrides are kept in the result. The reaction becomes a *qualifier* of the interaction.
+
+**Hop estimate.** The estimated hop count ĥ is the number of edges in the shortest path that could answer the question, given the entities it names and the path shapes enabled in Phase 4:
+- a drug pair, a class pair, or a drug with a reaction, condition or target: 1;
+- a drug with a class (*sertraline with MAO inhibitors*: Drug → DrugClass — DrugClass): 2;
+- a class with a reaction (*Can NSAIDs cause kidney damage?*: DrugClass ← Drug → Reaction): 2.
+
+A qualifier adds no hop. Interaction edges do not reach reaction nodes, and drug → reaction ← drug routes are excluded as interaction evidence (Phase 4). So *bleeding* in *Do warfarin and aspirin together increase the risk of bleeding?* can be matched only in label text, and ĥ = 1. ĥ is estimated before retrieval, from the form of the question. The edge count of the evidence the graph actually holds, h<sub>g</sub>, is measured by the graph retriever in step 5.5. For a drug pair connected only through classes, h<sub>g</sub> = 3 while ĥ = 1.
+
+**Development questions.** Expected intents and hop counts were added to the development questions before the rules were run, together with eight questions written to test intent (34 questions in all, counting three added during the step). The first run passed 32 of 32, but one pass was a tie: *Which drugs should not be taken with simvastatin?* scored 0.5 interaction and 0.5 contraindication, and interaction won only through its position in the list. The check was then made strict, so that a tie no longer counts as a pass. The question exposed a genuine gap: *should not be taken with* names a drug partner, which makes it an interaction cue, although *should not* alone is a contraindication cue. With that cue the question scores 0.67 interaction.
+
+A question added before a further change, *Does warfarin cause bleeding?*, exposed a linking gap. The dictionary reads *bleeding* only as a DrugCentral condition, since the MedDRA term is *haemorrhage*, so the question tied between adverse reaction and contraindication. Following the principle of step 5.3, a dictionary span read as only one of reaction or condition now also receives the best SapBERT key of the other type (*bleeding* → *haemorrhage*, 0.92).
+
+The first version of that change reintroduced *pregnancy* as a reaction in *Is lisinopril safe during pregnancy?*. That is a reading the Phase 2 rule `pregnancy_not_outcome` removes deliberately, because there pregnancy names a population, not an outcome. A reading removed by a Phase 2 rule is now never restored, the same guarantee Phase 2's own normalisation gives, and a regression question checks it. After these changes, all 34 questions pass both the linking check and the intent and hop check. All weights and cue lists are provisional, and the development questions remain a debugging aid, not an evaluation.
+
+The intent distributions also show a systematic tilt. Most MedDRA terms in adverse-reaction questions (*diarrhea*, *myocardial infarction*, *rhabdomyolysis*) also name conditions, so these questions typically receive 0.75 adverse reaction and 0.25 contraindication rather than 1.0. This is intended: the residual mass reflects that the same term could, in another question, be a pre-existing condition. α(q) in step 5.6 takes the expectation over the distribution, so the residual affects the weight only through the difference between the intent priors.
 
 | Step | Script | Purpose |
 |---|---|---|
 | 5.1 | `src/retrieval/corpus.py` | Passage table from FDA label sentences, with provenance and links to graph nodes |
 | 5.2 | `src/retrieval/dense_index.py`, `src/retrieval/bm25_index.py` | MedCPT passage embeddings; BM25 index |
 | 5.3 | `src/retrieval/link.py` | Query entity linking: dictionary, variant, fuzzy and SapBERT cascade; development queries in `config/dev_queries.yaml` |
+| 5.4 | `src/retrieval/intent.py` | Intent distribution (cue and entity-type votes, two-drug rule) and hop estimate in edges |

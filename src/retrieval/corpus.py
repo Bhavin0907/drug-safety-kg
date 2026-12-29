@@ -205,6 +205,11 @@ def summarise(p: pd.DataFrame, links: pd.DataFrame, stats: dict) -> dict:
                    "passages_with_link_in_graph": int(ing.passage_id.nunique()),
                    "ambiguous_links": int(g.ambiguous.sum())}
     out["mention_links_by_label"] = by
+    # unresolved ids by identifier scheme: a whole scheme failing (e.g. dc_ddiclass before the fix in step
+    # 5.3) is a mismatch, not drugs outside the universe, and must show up here rather than pass silently
+    miss = men[~men.in_graph]
+    out["mention_links_not_in_graph_by_id_prefix"] = (
+        miss.norm_ids.str[0].str.split(":").str[0] + " (" + miss.node_label + ")").value_counts().to_dict()
     linked = set(men[men.in_graph].passage_id)
     out["passages_with_any_mention_in_graph"] = len(linked)
     out["passages_without_mention_in_graph"] = len(p) - len(linked)

@@ -112,3 +112,56 @@ linking:
     # vocabulary: keys of the non-drug dictionaries whose ids resolve to graph nodes. Embeddings of
     # MedDRA-derived keys (reactions, condition PTs) are kept in memory only (no MedDRA list on disk);
     # the others are cached in data/processed/retrieval/linker_cache/.
+
+# ---------------------------------------------------------------------------------------------------------
+# Step 5.4: query intent and hop estimate (src/retrieval/intent.py). Rule-based: cue patterns and the
+# types of the linked entities vote for intents; the distribution is the normalised vote. Weights are
+# PROVISIONAL (set by reasoning, not fitted); they are recorded with every result.
+intent:
+  intents: [interaction, adverse_reaction, contraindication, mechanism]
+  # Ruling (2026-12-29): a question naming two drug-side entities (drugs or drug classes) is an interaction
+  # question, even when it also names a reaction term: reduced efficacy or a shared reaction is an outcome
+  # of the interaction, not an adverse reaction of either drug alone. All probability goes to interaction;
+  # the votes it overrides are recorded.
+  two_drug_rule: true
+  cue_weight: 1.0
+  type_weight: 1.0
+  # Cue patterns (case-insensitive regular expressions, matched on the question text).
+  cues:
+    interaction: ['\binteract\w*', '\bcombin\w*', '\btogether\b', '\bco-?administ\w*', '\bconcomitant\w*',
+                  '\b(taken|take|taking|used|use|given) with\b', '\bmix\w*', '\baffect(s|ed)? by\b',
+                  # "should not be taken with" names a drug partner: an interaction, even though "should not"
+                  # is also a contraindication cue (added 2026-12-29 after dev query I01 tied 0.5 / 0.5)
+                  '\b(should not|shouldn.?t|must not|cannot|can.?t) be (taken|used|given|combined) with\b']
+    adverse_reaction: ['\bside[- ]effects?\b', '\badverse\b', '\bcaus\w*', '\breactions?\b', '\btoxicit\w*',
+                       '\bassociated with\b', '\brisk of\b', '\blead(s)? to\b', '\bresult(s)? in\b']
+    contraindication: ['\bcontraindicat\w*', '\b(patients|people|someone|anyone|women|men|children) (with|who)\b',
+                       '\bshould not\b', '\bshouldn.?t\b', '\bavoid\w*', '\bsafe (in|for|during|with)\b',
+                       '\bpregnan\w*', '\bbreast-?feed\w*', '\blactat\w*', '\bif (i|you|they) have\b', '\bhistory of\b']
+    mechanism: ['\bhow does .+ work\b', '\bmechanism\w*', '\bmode of action\b', '\btargets?\b', '\bact(s)? on\b',
+                '\bwhat does .+ do\b', '\bpharmacolog\w*', '\bwhat (kind|type|class) of\b', '\bwork(s)? by\b']
+  # Entity-type votes (a span read both as a reaction and as a condition splits its vote).
+  type_votes:
+    reaction_only: {adverse_reaction: 1.0}
+    condition_only: {contraindication: 1.0}
+    reaction_or_condition: {adverse_reaction: 0.5, contraindication: 0.5}
+    target: {mechanism: 1.0}
+  # A question with no vote at all gets the uniform distribution (flagged no_signal).
+
+  # Hop estimate (edges) from the question's shape, for the shapes enabled in Phase 4. The edge count of
+  # the evidence actually found (h_g) is measured by the graph retriever (step 5.5).
+  #   drug-drug            1   Drug -INTERACTS_WITH- Drug
+  #   drug-class           2   Drug -IN_CLASS-> DrugClass -INTERACTS_WITH- DrugClass
+  #   class-class          1   DrugClass -INTERACTS_WITH- DrugClass
+  #   drug-object          1   Drug -CAUSES / REPORTED_WITH / CONTRAINDICATED_IN / TARGETS-> object
+  #   class-object         2   DrugClass <-IN_CLASS- Drug -...-> object
+  #   single entity        1   the entity's own edges
+  # A reaction named in an interaction question is a qualifier: it adds no graph hop (interaction edges
+  # do not reach Reaction nodes, and drug -> reaction <- drug routes are excluded in config/paths.yaml).
+  hops:
+    drug_drug: 1
+    drug_class: 2
+    class_class: 1
+    drug_object: 1
+    class_object: 2
+    single: 1

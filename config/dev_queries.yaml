@@ -9,85 +9,131 @@
 #   forbid_links         none of these may be linked
 #   expect_not_in_graph  drugs named in the question but outside the graph (norm ids)
 #   expect_without_label graph drugs that have no label passage
+#   expect_intent        the top intent (step 5.4); expect_intent_p: its minimum probability
+#   expect_split         intents that must each get at least 0.25 (mixed questions)
+#   expect_hops          estimated hop count in edges (step 5.4)
+# Intent and hop expectations were added on 2026-12-29, before step 5.4 was run.
 
 version: dev-queries-2026-12-29
 
 queries:
   - id: L01
     text: Does fluconazole increase warfarin levels?
+    expect_intent: interaction
+    expect_hops: 1
     expect_links: [Drug:4450, Drug:11289]
   - id: L02
     text: Can I take Coumadin with aspirin?
+    expect_intent: interaction
+    expect_hops: 1
     expect_links: [Drug:11289, Drug:1191]
   - id: L03
     text: can i take coumadin with aspirin
+    expect_intent: interaction
+    expect_hops: 1
     note: brand name in lower case
     expect_links: [Drug:11289, Drug:1191]
   - id: L04
     text: Is metformin contraindicated in renal impairment?
+    expect_intent: contraindication
+    expect_hops: 1
     expect_links: [Drug:6809, Condition:cui:C1565489]
   - id: L05
     text: What are the side effects of isotretinoin?
+    expect_intent: adverse_reaction
+    expect_hops: 1
     note: isotretinoin is outside the SIDER-based drug universe; must not become acitretin
     expect_not_in_graph: [rxcui:6064]
     forbid_links: [Drug:16818]
   - id: L06
     text: Does sertraline interact with MAO inhibitors?
+    expect_intent: interaction
+    expect_hops: 2
     expect_links: [Drug:36437, "DrugClass:dc_ddiclass:Monoamine Oxidase Inhibitors"]
   - id: L07
     text: Is it safe to combine an SSRI with an MAOI?
+    expect_intent: interaction
+    expect_hops: 1
     expect_links: ["DrugClass:dc_ddiclass:Selective Serotonin Reuptake Inhibitors",
                    "DrugClass:dc_ddiclass:Monoamine Oxidase Inhibitors"]
   - id: L08
     text: Which drugs cause QT prolongation?
+    expect_intent: adverse_reaction
+    expect_hops: 1
     expect_any_links: [Reaction:electrocardiogram qt prolonged, Reaction:long qt syndrome]
   - id: L09
     text: Does simvastatin interact with strong CYP3A4 inhibitors?
+    expect_intent: interaction
+    expect_hops: 2
     expect_links: [Drug:36567, "DrugClass:dc_ddiclass:Strong CYP3A4 Inhibitors"]
   - id: L10
     text: Does lisinopril cause diarrhea?
+    expect_intent: adverse_reaction
+    expect_hops: 1
     note: US spelling; the MedDRA term is diarrhoea
     expect_links: [Drug:29046, Reaction:diarrhoea]
   - id: L11
     text: Can patients with asthma take propranolol?
+    expect_intent: contraindication
+    expect_hops: 1
     expect_links: [Drug:8787, Condition:cui:C0004096]
   - id: L12
     text: How does omeprazole work?
+    expect_intent: mechanism
+    expect_hops: 1
     note: must not become esomeprazole
     expect_links: [Drug:7646]
     forbid_links: [Drug:283742]
   - id: L13
     text: what does warfrin interact with
+    expect_intent: interaction
+    expect_hops: 1
     note: typo
     expect_links: [Drug:11289]
   - id: L14
     text: Is rofecoxib associated with myocardial infarction?
+    expect_intent: adverse_reaction
+    expect_hops: 1
     note: in the graph, no FDA label
     expect_links: [Drug:232158, Reaction:myocardial infarction]
     expect_without_label: ["232158"]
   - id: L15
     text: Can NSAIDs cause kidney damage?
+    expect_intent: adverse_reaction
+    expect_hops: 2
     note: lay term
     expect_links: ["DrugClass:dc_class:FDA:N0000175722"]
     expect_any_links: [Reaction:renal injury, Reaction:acute kidney injury, Reaction:nephropathy toxic,
                        Reaction:renal impairment, Reaction:renal failure]
   - id: L16
     text: Does metfromin cause low blood sugar?
+    expect_intent: adverse_reaction
+    expect_hops: 1
     note: typo and lay term
     expect_links: [Drug:6809]
     expect_any_links: [Reaction:hypoglycaemia, Reaction:blood glucose decreased]
   - id: L17
     text: Does ibuprofen raise blood pressure?
+    expect_intent: adverse_reaction
+    expect_hops: 1
     expect_links: [Drug:5640]
     expect_any_links: [Reaction:blood pressure increased, Reaction:hypertension]
   - id: L18
     text: Is clopidogrel less effective with omeprazole?
+    expect_intent: interaction
+    expect_intent_p: 1.0
+    expect_hops: 1
     expect_links: [Drug:32968, Drug:7646]
+    ruling: two drugs make an interaction question even when a reaction term is linked (2026-12-29)
   - id: L19
     text: What is the mechanism of action of digoxin?
+    expect_intent: mechanism
+    expect_hops: 1
     expect_links: [Drug:3407]
   - id: L20
     text: Does Tylenol cause liver damage?
+    expect_intent: adverse_reaction
+    expect_hops: 1
     note: brand name and lay term
     expect_links: [Drug:161]
     expect_any_links: [Reaction:liver injury, Reaction:hepatotoxicity, Reaction:drug-induced liver injury,
@@ -97,16 +143,84 @@ queries:
       preferred term and a fair reading of "liver damage", which the first list had missed.
   - id: L21
     text: Is placebo associated with headache?
+    expect_intent: adverse_reaction
+    expect_hops: 1
     note: placebo is suppressed by a Phase 2 rule
     expect_links: [Reaction:headache]
   - id: L22
     text: Does warfarin increase the INR?
+    expect_intent: adverse_reaction
+    expect_hops: 1
     expect_links: [Drug:11289, Reaction:international normalised ratio increased]
   - id: L23
     text: Does cerivastatin cause rhabdomyolysis?
+    expect_intent: adverse_reaction
+    expect_hops: 1
     note: in the graph, no FDA label
     expect_links: [Drug:596723, Reaction:rhabdomyolysis]
     expect_without_label: ["596723"]
   - id: L24
     text: Does amiodarone cause hypothyroidism?
+    expect_intent: adverse_reaction
+    expect_hops: 1
     expect_links: [Drug:703, Reaction:hypothyroidism]
+
+  # ---- intent-specific questions (step 5.4) ----
+  - id: I01
+    text: Which drugs should not be taken with simvastatin?
+    note: single drug, interaction phrased with a contraindication cue
+    expect_intent: interaction
+    expect_hops: 1
+    expect_links: [Drug:36567]
+  - id: I02
+    text: What are the contraindications for metformin?
+    expect_intent: contraindication
+    expect_hops: 1
+    expect_links: [Drug:6809]
+  - id: I03
+    text: Is lisinopril safe during pregnancy?
+    expect_intent: contraindication
+    expect_hops: 1
+    expect_links: [Drug:29046]
+  - id: I04
+    text: propranolol and asthma
+    note: no cue; asthma is both a condition and a reaction, so the distribution should be split
+    expect_split: [contraindication, adverse_reaction]
+    expect_hops: 1
+    expect_links: [Drug:8787]
+  - id: I05
+    text: What is the target of imatinib?
+    expect_links: [Drug:282388]
+    expect_intent: mechanism
+    expect_hops: 1
+  - id: I06
+    text: Do warfarin and aspirin together increase the risk of bleeding?
+    note: two drugs plus a reaction qualifier; the reaction adds no graph hop
+    expect_intent: interaction
+    expect_intent_p: 1.0
+    expect_hops: 1
+    expect_links: [Drug:11289, Drug:1191]
+  - id: I07
+    text: Can MAO inhibitors be combined with tricyclic antidepressants?
+    note: class with class
+    expect_intent: interaction
+    expect_hops: 1
+    expect_links: ["DrugClass:dc_ddiclass:Monoamine Oxidase Inhibitors", "DrugClass:dc_ddiclass:Tricyclic Antidepressants"]
+  - id: I08
+    text: What does digoxin do in the body?
+    note: mechanism without the word mechanism
+    expect_intent: mechanism
+    expect_hops: 1
+    expect_links: [Drug:3407]
+  - id: I09
+    text: Does warfarin cause bleeding?
+    note: added before the fix; the dictionary reads "bleeding" only as a condition, the MedDRA term is haemorrhage
+    expect_intent: adverse_reaction
+    expect_hops: 1
+    expect_links: [Drug:11289]
+    expect_any_links: [Reaction:haemorrhage, Reaction:bleeding]
+  - id: I10
+    text: Is lisinopril safe during pregnancy?
+    note: regression check; the reaction reading of "pregnancy" is removed by a Phase 2 rule and must stay removed
+    expect_links: [Drug:29046, Condition:cui:C0032961]
+    forbid_links: [Reaction:pregnancy]
