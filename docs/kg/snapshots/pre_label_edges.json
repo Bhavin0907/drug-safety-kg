@@ -1,0 +1,40 @@
+{
+ "relationships": 1197022,
+ "relationships_by_source_type": {
+  "DrugCentral|CONTRAINDICATED_IN": 19250,
+  "DrugCentral|INDICATED_FOR": 9606,
+  "DrugCentral|INTERACTS_WITH": 13207,
+  "DrugCentral|IN_CLASS": 9920,
+  "DrugCentral|TARGETS": 12875,
+  "FAERS|REPORTED_WITH": 988112,
+  "SIDER|CAUSES": 132462,
+  "SIDER|INDICATED_FOR": 11590
+ },
+ "nodes_by_label": {
+  "Condition": 4337,
+  "Drug": 1258,
+  "DrugClass": 2660,
+  "Reaction": 14417,
+  "Target": 2465
+ },
+ "sha256_edge_ids": "bf8c814b5a5eacd62e2de3f932378353130bb4bb8019dd56397af0443f337f57",
+ "sha256_edges_with_properties": "29426133d61f450c25a4a5e95cac046d5aafcf6a1e6e8a356f6ab3c0335136f8",
+ "excluded_sources": [],
+ "neo4j": "2026.11.0 enterprise",
+ "name": "pre_label_edges",
+ "created": "2026-12-29T15:36:49+00:00",
+ "database": "neo4j",
+ "backup": {
+  "tool": "neo4j-admin database backup (online, compressed)",
+  "taken": "2026-12-29T15:36:49+00:00",
+  "location": "data/processed/kg/snapshots/pre_label_edges",
+  "artifacts": [
+   {
+    "file": "neo4j-2026-12-29T15-37-31.backup",
+    "bytes": 1054669888,
+    "sha256": "48e7dfbbb4640a43aa17809e538d02c50730430398fc6486f07435e9716e21f3"
+   }
+  ],
+  "graph_unchanged_during_backup": true
+ }
+}
