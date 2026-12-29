@@ -6,7 +6,10 @@
 # writes w_source, evidence_strength, recency and confidence as separate properties on every edge, so
 # changing a value here and re-running that script updates the graph without reloading any data.
 
-version: provisional-2026-12-28.4   # .4: recency floor 0.7; .3: exact zeros need E >= 3; .2: flags, absence (4.7)
+version: provisional-2026-12-29.5   # .5: FDA-label rules (Phase 2 step 2.8); .4: recency floor 0.7; .3: exact zeros need E >= 3; .2: flags, absence (4.7)
+# .5 adds rules for FDA-label edges only and changes no value for any other source. It is applied with
+# `python -m src.kg.confidence --source "FDA label"`, so curated and FAERS edges keep the values (and
+# confidence_params .4) recorded in the pre-label snapshot (docs/kg/snapshots/pre_label_edges.json).
 # Source weights and the factors below stay PROVISIONAL (decision 2026-12-28): they are not calibrated;
 # src/kg/sensitivity.py varies them over the ranges in config/sensitivity.yaml instead.
 
@@ -36,6 +39,14 @@ recency:
                # 11-year-old curated association to be worth half its weight. 0.7 clears the evidence
                # ranking (SIDER 0.56 vs FAERS 0.49) and caps age-based discounting at 30%.
   reference_date: "2026-12-24"   # fixed (not "today") so that a re-run gives identical values
+  # Sources whose every record is the version in force when retrieved (decision 2026-12-29, PROVISIONAL):
+  # openFDA serves only the current version of each label set, so a label's effective_time is the date of
+  # its latest revision, not the age of evidence that something newer has superseded. These edges get
+  # age 0 (recency 1). source_date keeps the effective_time for provenance. Decaying on effective_time
+  # instead (labels date from 2019-12 to 2027-01) would put labels older than about 1.5 years below
+  # DrugCentral on w_source x recency and break the evidence ranking above.
+  # A source date after the reference date (64 label relations, up to 2027-01-01) counts as age 0.
+  current_version_sources: ["FDA label"]
 
 # Evidence strength in [0, 1], computed from the source's own evidence fields on the edge.
 evidence_strength:
@@ -79,6 +90,12 @@ evidence_strength:
     category_only: 0.7
     no_frequency: 0.6
     numeric_not_above_placebo: 0.5
+  FDA_label:                    # every FDA-label edge type, by the step 2.5 certainty of its statement
+    # PROVISIONAL (decision 2026-12-29): a hedged statement ("may cause", "has been reported") is weaker
+    # evidence than a definite one; "unknown" marks statements whose certainty the rules could not read.
+    definite: 1.0
+    possible: 0.8
+    unknown: 0.5
   # Edge types and sources with no evidence-strength rule yet (DrugCentral INDICATED_FOR,
   # CONTRAINDICATED_IN, IN_CLASS; SIDER INDICATED_FOR) get this neutral value, so their confidence is
   # w_source x recency. Phase 4 may add rules (e.g. approved vs off-label indications).

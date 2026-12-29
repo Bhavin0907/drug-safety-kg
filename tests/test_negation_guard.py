@@ -46,6 +46,7 @@ WRITER_MODULES = {
     "src/kg/shrinkage.py": "writes IC shrinkage statistics on FAERS REPORTED_WITH edges",
     "src/kg/faers_evidence.py": "loads and counts FAERS REPORTED_WITH edges",
     "src/kg/load_curated.py": "loads SIDER and DrugCentral edges; counts edges by type and source",
+    "src/kg/load_label.py": "loads FDA-label edges (negated ones with polarity) and counts them; reads no claims",
     "src/kg/confidence.py": "computes c(e) for every edge; a confidence stored on a negated edge asserts nothing "
                             "and is only read through guarded queries",
     "src/kg/snapshot.py": "hashes every edge of the pre-label configuration (verification, not reading claims)",

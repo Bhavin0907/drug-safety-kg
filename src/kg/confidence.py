@@ -32,6 +32,7 @@ import yaml
 
 from src.ingest.common import REPO_ROOT, get_logger, start_logging
 from src.kg.common import KG, driver, write
+from src.kg.schema import REL_TYPES
 
 log = get_logger("kg_confidence")
 CONFIG = REPO_ROOT / "config" / "confidence.yaml"
@@ -42,7 +43,18 @@ READ = {
     "CAUSES": "e.freq_desc AS freq_desc, e.freq_lower AS freq_lower, e.freq_upper AS freq_upper, "
               "e.placebo_freq_lower AS placebo_freq_lower, e.placebo_freq_upper AS placebo_freq_upper",
 }
-TYPES = ["CAUSES", "REPORTED_WITH", "INDICATED_FOR", "CONTRAINDICATED_IN", "TARGETS", "IN_CLASS", "INTERACTS_WITH"]
+TYPES = REL_TYPES
+READ_LABEL = "e.certainty AS certainty"     # FDA-label edges of every type (Phase 2 step 2.8)
+
+
+def age_years(source: str, source_dates: pd.Series, cfg: dict) -> pd.Series:
+    """Age in years for the recency decay. Sources in recency.current_version_sources are the version in
+    force when retrieved, so nothing has superseded them: age 0. Others: source_date to the reference date,
+    never negative (a source date after the reference date counts as age 0)."""
+    if source in cfg["recency"].get("current_version_sources", []):
+        return pd.Series(0.0, index=source_dates.index)
+    ref = date.fromisoformat(cfg["recency"]["reference_date"])
+    return source_dates.map(lambda x: max(0.0, (ref - date.fromisoformat(x)).days / 365.25))
 
 
 def sider_rule(r) -> str:
@@ -89,6 +101,12 @@ def evidence(rel: str, src: str, df: pd.DataFrame, es: dict) -> tuple[pd.Series,
                          ["moa_and_measured", "moa_only", "measured_only"], "neither")
         rule = pd.Series(rule, index=df.index)
         return rule.map(cfg), rule
+    if src == "FDA label":
+        cfg = es["FDA_label"]
+        missing = set(df.certainty) - set(cfg)
+        if missing:
+            raise SystemExit(f"FDA label certainty values without a value in the config: {missing}")
+        return df.certainty.map(cfg), "certainty:" + df.certainty
     if rel == "CAUSES" and src == "SIDER":
         cfg = es["SIDER_CAUSES"]
         rule = df.apply(sider_rule, axis=1)
@@ -152,6 +170,10 @@ def zero_pairs() -> pd.DataFrame:
 
 
 def main() -> None:
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--source", help="only edges of this source (others keep their stored values)")
+    args = ap.parse_args()
     start_logging(log)
     cfg = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
     ref = date.fromisoformat(cfg["recency"]["reference_date"])
@@ -169,8 +191,14 @@ def main() -> None:
             for src in [r["s"] for r in s.run(f"MATCH ()-[e:{rel}]->() RETURN DISTINCT e.source AS s")]:
                 if src not in cfg["w_source"]:
                     raise SystemExit(f"no w_source for source {src!r} in {CONFIG}")
+                if args.source and src != args.source:
+                    a = s.run(f"MATCH ()-[e:{rel}]->() WHERE e.source = $src RETURN DISTINCT toString(e.source_date) AS d",
+                              src=src).data()
+                    if len(a) == 1:      # keep the ranking check over every source
+                        ages.setdefault(src, float(age_years(src, pd.Series([a[0]["d"]]), cfg).iloc[0]))
+                    continue
                 cols = ["e.edge_id AS edge_id", "toString(e.source_date) AS source_date"]
-                cols += [READ[rel]] if rel in READ else []
+                cols += [READ_LABEL] if src == "FDA label" else ([READ[rel]] if rel in READ else [])
                 cols += [f"e.{f} AS {f}" for f in cfg.get("flag_penalties", {}).get(rel, {})]
                 opt = ""
                 if rel in ab_types:
@@ -181,7 +209,7 @@ def main() -> None:
                                         f"RETURN {', '.join(cols)}", src=src).data())
                 if df.edge_id.duplicated().any():
                     raise SystemExit(f"{rel} {src}: duplicate rows per edge")
-                age = df.source_date.map(lambda x: (ref - date.fromisoformat(x)).days / 365.25)
+                age = age_years(src, df.source_date, cfg)
                 if age.nunique() == 1:
                     if ages.setdefault(src, float(age.iloc[0])) != float(age.iloc[0]):
                         raise SystemExit(f"{src}: edges of different types have different source dates")

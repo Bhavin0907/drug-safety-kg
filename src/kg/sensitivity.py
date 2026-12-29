@@ -94,7 +94,9 @@ class EdgeModel:
                          vary) and confidence.absence_factor
     """
 
-    TABLES = {("INTERACTS_WITH", "DrugCentral"): "DrugCentral_INTERACTS_WITH", ("CAUSES", "SIDER"): "SIDER_CAUSES"}
+    TABLES = {("INTERACTS_WITH", "DrugCentral"): "DrugCentral_INTERACTS_WITH", ("CAUSES", "SIDER"): "SIDER_CAUSES",
+              **{(t, "FDA label"): "FDA_label" for t in TYPES}}
+    PREFIXES = ("ddi_risk:", "certainty:")      # evidence_rule = prefix + rule-table key
 
     def __init__(self, edges: pd.DataFrame, base_cfg: dict):
         self.e, self.base = edges, base_cfg
@@ -108,7 +110,7 @@ class EdgeModel:
         covered = np.zeros(n, dtype=bool)
         for (t, src), table in self.TABLES.items():
             m = np.array([x == (t, src) for x in tsrc])
-            keys = np.where(m, [r.split(":", 1)[1] if r.startswith("ddi_risk:") else r for r in rule], None)
+            keys = np.where(m, [r.split(":", 1)[1] if r.startswith(self.PREFIXES) else r for r in rule], None)
             for k in pd.unique(keys[m]):
                 idx = np.flatnonzero(m & (keys == k))
                 self.rule_idx.append((table, k, idx))
@@ -119,8 +121,9 @@ class EdgeModel:
         self.fixed = np.flatnonzero(~covered)     # FAERS: evidence strength from IC025, not a rule table
         if set(edges.type.iloc[self.fixed]) - {"REPORTED_WITH"}:
             raise SystemExit("edges without a rule-table evidence strength other than FAERS")
-        ref = date.fromisoformat(base_cfg["recency"]["reference_date"])
-        self.age = edges.source_date.map(lambda x: (ref - date.fromisoformat(x)).days / 365.25).to_numpy(float)
+        self.age = np.empty(n)
+        for s_, idx in self.sources.items():           # confidence.py's rule (current-version sources: age 0)
+            self.age[idx] = C.age_years(s_, edges.source_date.iloc[idx], base_cfg).to_numpy(float)
         pens = base_cfg.get("flag_penalties", {})
         self.flags = {t: edges.iloc[self.types[t]][list(pens[t])].reset_index(drop=True) for t in pens if t in self.types}
         self.ab = [(t, edges.iloc[self.types[t]][["faers_a", "faers_ic", "zero_expected"]].reset_index(drop=True))

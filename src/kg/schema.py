@@ -26,7 +26,9 @@ log = get_logger("kg_schema")
 NODE_KEYS = {"Drug": "rxcui", "Reaction": "pt_key", "Condition": "condition_id", "Target": "target_id",
              "DrugClass": "class_id"}
 REL_TYPES = ["CAUSES", "REPORTED_WITH", "INDICATED_FOR", "CONTRAINDICATED_IN", "TARGETS", "IN_CLASS",
-             "INTERACTS_WITH"]
+             "INTERACTS_WITH",
+             # Phase 2 step 2.8: Drug -> Target relations stated in FDA labels (enzyme or transporter roles)
+             "INHIBITS", "INDUCES", "METABOLIZED_BY"]
 REQUIRED_REL_PROPS = ["edge_id", "source", "source_version", "source_date"]
 NODE_INDEXES = {"Drug": ["name"], "Reaction": ["pt_name"], "Condition": ["name", "umls_cui"],
                 "Target": ["name"], "DrugClass": ["name"]}
