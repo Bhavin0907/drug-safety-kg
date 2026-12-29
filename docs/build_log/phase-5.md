@@ -361,6 +361,118 @@ No flagged edge reaches a shown claim on these questions. Worked examples (JSON 
 
 **Observed limitation: co-mention in tables.** A supporting passage must mention both the subject and the object; it need not come from either drug's label. For *Does fluconazole increase warfarin levels?*, the best supporting passage comes from **rifampin's** label: an interaction table that names warfarin and fluconazole in separate rows. The citation in the package shows that it is another drug's label, so the reader is not misled. But co-mention in a table is weak support, and it raises S_vector. Restricting support to the claim's own drugs' labels, or down-weighting table passages (`in_table` is recorded), is a candidate change that should be measured in Phase 6 rather than tuned here.
 
+### Step 5.8: Self-checks without the gold question set
+
+#### Passage retrieval on DDIExtraction 2013
+
+This is the only externally labelled effectiveness measure available before Phase 6.
+
+**Task.**
+- The corpus is all 8,940 DDIExtraction 2013 sentences. No model is trained here, so the whole corpus can be searched.
+- Each query is *Does A interact with B?*, for one of the 869 unordered pairs of entity names annotated as interacting in the test split. The queries break down by DDI type as 315 effect, 250 mechanism, 212 advise and 92 int, and by collection as 809 DrugBank and 60 MedLine.
+- A sentence is relevant when it carries a positive interaction annotation between entities of those two names, anywhere in the corpus. Queries have a median of 1 relevant sentence, and at most 9.
+- Sentences that mention both drugs but are annotated as not interacting are *not* relevant. 141 queries have at least one such sentence.
+
+**Retrievers and metrics.** We compare MedCPT (the method's encoder), BGE-base-en-v1.5 (a general-domain encoder, with its model-card query instruction) and BM25 (the step 5.2 configuration). Ties in a ranking are broken by sentence order, never in the query's favour. The 95% intervals are bootstrap intervals over queries (2,000 resamples, seed 13).
+
+Co-mention discrimination is computed over the 141 queries that have at least one co-mention negative. It is the share of (relevant, negative) sentence pairs in which the relevant sentence scores higher, with ties counting half.
+
+| Retriever | MRR | R@1 | R@5 | R@10 | nDCG@10 | Co-mention discrimination |
+|---|---|---|---|---|---|---|
+| BM25 | 0.795 | 0.629 | 0.917 | 0.976 | 0.839 | 0.602 |
+| BGE-base | 0.761 | 0.598 | 0.886 | 0.937 | 0.799 | 0.623 |
+| MedCPT | 0.647 | 0.471 | 0.795 | 0.884 | 0.698 | 0.604 |
+| *MedCPT, (title, text) pair input* | *0.599* | *0.418* | *0.745* | *0.844* | *0.649* | *0.626* |
+| *Name match (reference)* | *0.901* | *0.762* | *0.978* | *0.996* | *0.924* | *0.502* |
+
+The paired differences in MRR are MedCPT − BM25 = −0.148 [−0.178, −0.119] and MedCPT − BGE-base = −0.114 [−0.140, −0.088]. In co-mention discrimination they are +0.002 [−0.088, 0.086] and −0.019 [−0.085, 0.050]. All MRR intervals exclude zero; neither discrimination interval does.
+
+**Reading the result.** The two rows in italics are diagnostics, not retrievers of the method:
+- **Encoding.** The pair-input row shows that encoding each sentence as a single sequence did not handicap MedCPT: the (empty title, text) form it was trained on does worse (MRR −0.048 [−0.064, −0.033]).
+- **Lexical character.** The name-match row ranks sentences containing both drug names first. It beats every retriever (MRR 0.901), which shows that this task is predominantly lexical. In 728 of the 869 queries, every sentence that mentions both names is relevant.
+
+On such a task, exact-match BM25 does best and MedCPT, trained on PubMed search logs, does worst. MedCPT's errors are sentences about other drugs that are semantically close to the query.
+
+The measure that bears on the method is the last column. In the vector channel, similarity never decides *whether* a passage supports a claim: identifier links do (step 5.6). Similarity only ranks passages that already mention both entities, and that is what co-mention discrimination measures. There the three retrievers are indistinguishable at 0.60–0.63, and none separates an interaction statement from a co-mention much better than chance.
+
+So the DDIExtraction result neither supports nor undermines the choice of MedCPT for S_vector. It does show that S_vector should not be read as evidence that a passage *states* the interaction, which is consistent with the `text_only` caveat of step 5.7. Comparing the three retrievers inside the pipeline, on the Phase 6 gold set, is the decisive test and is planned.
+
+#### Sensitivity of the fused ranking
+
+The α parameters and the near-match threshold were varied over the ranges in `config/sensitivity.yaml`:
+- one at a time, over 9 values each (the threshold on its 0.05 grid, which gives 5 distinct values);
+- jointly, over 300 seeded draws.
+
+Each setting re-ranks the 34 development questions and is compared with the configured setting. The comparison measures top-1 agreement, top-5 and top-10 overlap, and Spearman correlation over the claims both rankings hold. Without ground truth this measures stability, not quality.
+
+**Hard constraints at work.** Every setting passes through the same `check_constraints` that guards the configuration. In the one-at-a-time runs, 4 values were rejected. Each is a boundary value that breaks a strict inequality: b_h = 0; b_interaction = 0.3 and b_contraindication = 0.3, each equal to the adverse-reaction prior; and b_adverse_reaction = 0.8, equal to the other two priors. Of the 300 joint draws, 52 were rejected, all for the intent ordering:
+- interaction > adverse reaction: 33;
+- contraindication > adverse reaction: 19;
+- adverse reaction > mechanism: 6.
+
+A draw can break more than one constraint. The rejected settings are counted and never scored.
+
+**One at a time.** The fused ranking is most sensitive to three parameters:
+
+| Parameter | Worst top-5 overlap | Where | Spearman there |
+|---|---|---|---|
+| Near-match threshold | 0.908 | 0.70 | 1.00 |
+| b_0 | 0.924 | −2.0 | 0.84 |
+| b_E | 0.924 | 0.5 | 0.79 |
+
+Every other parameter keeps the top-5 overlap at 0.965 or above. b_h and b_interaction leave the top 5 unchanged over their admissible ranges (Spearman ≥ 0.997).
+
+**Jointly.** Over the 248 admissible settings, the per-setting mean top-5 overlap has a median of 0.908, a 5th percentile of 0.841 and a minimum of 0.826. Top-1 agreement has a median of 0.912 (minimum 0.824). Of the parameters, b_E is the most associated with change (Spearman between its value and the top-5 overlap: 0.22); the others are at most 0.10 in absolute value (b_0: 0.10).
+
+The least stable questions are near-match questions. For *Is rofecoxib associated with myocardial infarction?* and *Does Tylenol cause liver damage?*, the mean top-5 overlap is 0.64 and 0.66, because the threshold changes which claims exist at all.
+
+**The adaptive weight changes few within-question rankings.** Compared with the configured α(q), the fixed weight α = 0.5 gives a top-5 overlap of 0.976 and top-1 agreement of 0.971. Only 4 of the 34 questions are ranked differently:
+- *what does warfrin interact with* (top-5 overlap 0.6);
+- *Is placebo associated with headache?*;
+- *What is the mechanism of action of digoxin?*;
+- *Does ibuprofen raise blood pressure?*, where only the top claim changes.
+
+This follows from the form of the method. α is constant within a question, so it reorders two claims only when they mix S_graph and S_vector differently. On these questions most claims are either supported by both channels or have one channel at zero, and 14 of the 34 questions have at most one claim.
+
+α mainly sets the *level* of S, which is comparable across questions; it does not change the *order* within a question. This has a consequence for Phase 6. Per-question rank metrics (Recall@k, MRR) may show little difference between adaptive and fixed weighting even if α is well chosen. Where α can matter is in decisions that compare S across claims or questions: a score threshold for what enters the context, or the allocation of a fixed context budget between graph claims and passages. The Phase 6 evaluation should therefore include at least one such decision, or Novelty 3 will be tested only where it has little room to act. This is recorded as an open question.
+
+#### Coverage
+
+Corpus-wide:
+- **Drugs:** 1,002 of the 1,258 graph Drug nodes (79.7%) have label passages.
+- **Mention linking:** of the 425,214 Phase 2 mentions in passages (after the step 5.1 exclusions), 86.0% reach a graph node with the step 5.1 links, and 95.2% after the re-link.
+
+| Mentions | Step 5.1 links | Re-linked |
+|---|---|---|
+| Reaction | 100% | 100% |
+| Condition | 99.0% | 100.0% |
+| Drug (the rest are outside the drug universe) | 91.8% | 92.2% |
+| NER-detected, untyped (50,949) | 0% | 74.2% |
+
+- **Passages:** 83.9% of passages mention at least one graph node, against 79.7% before the re-link.
+
+On the development questions (diagnostic only):
+- 66.4% of graph-held claims have text support;
+- 61.5% of text-supported claims are held by the graph, so 38.5% are text-only;
+- 4 of the 34 questions have E = 0, and 1 has no claim at all.
+
+α averages:
+
+| Group | Mean α | Range |
+|---|---|---|
+| Interaction questions (11) | 0.74 | 0.69–0.81 |
+| Contraindication questions (5) | 0.64 | 0.44–0.76 |
+| Adverse-reaction questions (14) | 0.55 | 0.37–0.69 |
+| Mechanism questions (4) | 0.55 | 0.55 |
+| ĥ = 1 | 0.62 | 0.37–0.76 |
+| ĥ = 2 | 0.74 | 0.63–0.81 |
+
+ĥ matches the h_g of the top claim in 33 of 34 questions; in the remaining one the graph holds no claim.
+
+#### Determinism across processes
+
+Every development package was rebuilt in a fresh process and compared with the digest recorded by the step 5.7 check. All 34 were identical.
+
 | Step | Script | Purpose |
 |---|---|---|
 | 5.1 | `src/retrieval/corpus.py` | Passage table from FDA label sentences, with provenance and links to graph nodes |
@@ -371,3 +483,4 @@ No flagged edge reaches a shown claim on these questions. Worked examples (JSON 
 | 5.6 | `src/retrieval/vector_retriever.py`, `src/retrieval/hybrid.py` | S_vector from supporting passages on a background CDF; text-proposed claims; α(q) with hard constraints; fusion and p(f\|q)·S ranking; fixed-weight baseline |
 | 5.6 | `src/retrieval/relink.py` | Phase 2 mention spans re-linked by the step 5.3 cascade; before/after comparison; diagnosis of remaining graph_only claims |
 | 5.7 | `src/retrieval/context.py` | Context package: stamp, analysis, ranked claims with full edge provenance and supporting passages, conflict markers and caveats, subgraph, three-section text rendering |
+| 5.8 | `src/retrieval/ddi_eval.py`, `src/retrieval/sensitivity.py`, `src/retrieval/coverage.py` | DDIExtraction 2013 retrieval (MedCPT, BGE-base, BM25, two diagnostic rows); sensitivity of the fused ranking with hard constraints; coverage; determinism across processes |
