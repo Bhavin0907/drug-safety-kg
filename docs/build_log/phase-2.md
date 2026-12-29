@@ -1,6 +1,6 @@
 # Phase 2: Entity Extraction and Normalisation
 
-*Draft covering steps 2.1 to 2.4a (2026-12-24). Steps 2.4b (normalisation cut-offs and ambiguity), 2.5 (negation and certainty), 2.6 (relations) and 2.7 (evaluation) are not yet built; their results go in the slots marked **[SLOT]**, which need the annotated gold set. Every number in this entry comes from the logged runs (`logs/*.log`) or the output tables in `data/processed/`. Extractor version for the mention and normalisation outputs: commit `41e48c8`.*
+*Draft covering steps 2.1 to 2.4a (2026-12-24) and 2.5 to 2.7 (2026-12-29: context attributes, relations, and their scores against the gold set and DDIExtraction 2013). Step 2.4b (normalisation cut-offs and ambiguity) is not yet built, and mention detection and normalisation are not yet scored on the gold set; those results go in the slots marked **[SLOT]**. Every number in this entry comes from the logged runs (`logs/*.log`) or the output tables in `data/processed/`. Extractor version for the mention and normalisation outputs: commit `41e48c8`.*
 
 ## What was built
 
@@ -156,7 +156,7 @@ Until one of these is done, every Phase 2 score against the gold set is reported
 
 > **[SLOT: annotation]** Annotation dates and annotators. Inter-annotator agreement on the 50 shared sentences, separately for G001–G005 and G006–G050: mention F1 (exact and overlapping spans), relation F1, Cohen's kappa for type, polarity, certainty and significance. Number of adjudicated disagreements, and how many changed the model-derived annotation of G006–G050 (by kind: added, deleted, span, type, attribute); guideline changes (with dates). Gold counts after adjudication.
 
-> **[SLOT: negation size check]** Negated relations in the stratified group alone; negated relations in both groups together; whether the 20-sentence top-up was annotated (only if the combined count is below 50).
+**Negation size check (2026-12-29).** The 50 annotated sentences (all from the stratified group) contain **no negated relation**: all 85 relations of the first annotation are affirmed. No supplement sentence is annotated, so the combined count is also zero, far below the 50 the design needed. The 20-sentence top-up rule cannot help at this size and was not applied. Negation therefore cannot be scored on the gold set; it is scored only indirectly on DDIExtraction 2013 (Evaluation).
 
 ### Step 2.2: Extraction dictionaries
 
@@ -292,6 +292,56 @@ The 118 suppressed mappings are generic reaction words (114), endogenous substan
 
 > **[SLOT: normalisation cut-offs (step 2.4b)]** Number of gold mentions in the calibration sentences (24 of the 50 annotated; 75 planned) usable for calibration. Chosen acceptance rule (fuzzy, embedding or both) and cut-off(s) per entity group, with the criterion used to choose them (e.g. precision at or above a set level, then maximum recall). Precision and recall of accepted candidates on the calibration sentences at the chosen cut-off(s), with 95% intervals, labelled provisional (24 calibration sentences). Number of scispaCy-only mentions accepted at the cut-off(s). Policy for the ambiguous keys (DRUG 32, DRUG_CLASS 269, TARGET 565, CONDITION 39) and for spans with several entity types.
 
+### Step 2.5: Context attributes
+
+`src/extract/context.py` gives every mention the context attributes of the plan (§4) and guidelines §6, using rules in the style of ConText (Harkema et al. 2009). ConText finds trigger phrases in a sentence and applies each one to the mentions in its scope: forward, backward or both, within the trigger's clause, which ends at a termination term such as "but", "however" or a semicolon. Phrases that contain a negation word but deny nothing ("not recommended", "should not be administered", "no dose adjustment", "has not been studied") are matched first as pseudo-triggers and masked, which implements the guidelines' rule that "not" in advice is not negation. The trigger lists are a version-controlled configuration file (`config/context.yaml`) with a changelog.
+
+Each mention receives:
+- **polarity** (affirmed or negated) and the trigger that set it;
+- **certainty**: definite by default, *possible* for hedges ("may", "can", "risk of", "monitor ... for signs of"), *unknown* for absent knowledge ("has not been studied", "cannot be ruled out"), which is not negation;
+- **significance**, at sentence level, for interactions: *not_significant* ("no dose adjustment", "not clinically significant") outranks *significant* (avoid, contraindicated, dose change, monitor, caution);
+- **placebo** when the sentence mentions placebo, **ar_context** (clinical trials, postmarketing or unspecified) from the adverse-reaction subsection heading, and **population** for a condition in "patients with X" that scopes a relation rather than being its object.
+
+*Reaction or condition.* 113,160 spans are found in both the CONDITION and REACTION dictionaries. Their type is now set by section and context (plan §3), closing the open question of step 2.3: CONDITION in contraindications (2,930 spans) and after a population cue (4,936) or a treatment cue (460); REACTION in adverse reactions (68,543) and otherwise (41,538). The 358 DRUG/TARGET spans are TARGET when an enzyme or receptor word follows (12), DRUG otherwise (346).
+
+*Which mentions enter.* Following the decision of 2026-12-29, only mentions with a deterministic identifier are used: dictionary matches (278,678 after type resolution) and scispaCy-only mentions matched by the exact or variant step of the cascade (7,747 mentions, 7,747 after type resolution). The 45,985 scispaCy-only mentions matched only by fuzzy or SapBERT candidates wait for the cut-offs of step 2.4b.
+
+*Output.* `label_context.parquet`, 286,425 mentions: 4,331 negated; certainty definite 203,546, possible 78,405, unknown 4,474; 6,553 population conditions; 24,922 mentions in sentences that mention placebo. The most frequent negation triggers are "no evidence" (274), "did not affect" (187), "no effect" (183) and "did not alter" (165).
+
+*Rule development.* Version 1 was written from the guidelines alone; on the 13 worked examples of guidelines §6 it gives the intended polarity and certainty for all 13. Version 2 made three changes after inspecting the calibration half only (24 sentences): "can be life-threatening or fatal" describes severity, not occurrence; "follow patients closely for signs of" is *possible* (the §5.2 monitor ruling); and a bare "monitor" in interaction advice no longer makes the statement possible, only "monitor ... for signs/symptoms of". The test half was not inspected.
+
+### Step 2.6: Relations
+
+`src/extract/relations.py` turns mentions into typed relations by section and sentence rules (plan §1, guidelines §5; `config/relations.yaml`, with changelog). The subject of most label sentences is the label drug, which the sentence usually does not name; a drug mention whose RxCUI is a label ingredient is the label drug, not a partner.
+
+| Section | Rule |
+|---|---|
+| Adverse reactions, boxed warning, warnings, precautions | REACTION → CAUSES (label drug → reaction). A sentence that names a partner drug or class with combination wording is an interaction statement instead: INTERACTS_WITH (label drug ↔ partner) and OUTCOME_OF (reaction → nearest partner) |
+| Contraindications | CONDITION (and REACTION re-typed as condition) → CONTRAINDICATED_IN; partner with combination wording → INTERACTS_WITH, `ddi_type` advise |
+| Drug interactions | partner → INTERACTS_WITH, `ddi_type` from cues in the order advise > effect > mechanism > int; reaction → OUTCOME_OF, or CAUSES when no partner is named; TARGET with a verb cue → INHIBITS, INDUCES or METABOLIZED_BY |
+| Mechanism of action | TARGET with a verb cue → INHIBITS, INDUCES or METABOLIZED_BY; subject the nearest drug or class before the cue, else the label drug |
+
+Polarity, certainty and significance come from the object's step 2.5 attributes (for an interaction, the partner's), and population conditions are attached to the relation. Headings, titles and adverse-reaction table text are skipped (tables remain an open item, decision 2026-12-29). Version 2 of the rules, revised once on the calibration half, also drops mentions that guidelines §4.7 says are not mentions: those inside cross-references, a parenthetical abbreviation repeating the long form just before it ("Stevens-Johnson syndrome (SJS)"), and mentions in a boxed-warning title. In contraindications a partner counts as a contraindicated combination only with combination wording, and never as the object of "hypersensitivity to" ("hypersensitivity to tesamorelin or the excipients").
+
+*Duplicates inside a label.* Evidence rows with the same label (set ID), relation type, subject identifiers, object identifiers and polarity collapse into one relation that lists every evidence span, so a fact stated in the highlights and again in the full text is one claim of one source (Novelty 1). 26,753 relations rest on more than one evidence row (at most 97).
+
+*Counts.* 146,238 evidence rows in 105,217 sentences collapse into 77,682 relations in 987 labels (`label_relations.parquet`; evidence in `label_relation_evidence.parquet`).
+
+| Relation | Affirmed | Negated | Total | Evidence rows |
+|---|---|---|---|---|
+| CAUSES | 55,102 | 575 | 55,677 | 103,056 |
+| INTERACTS_WITH | 12,315 | 754 | 13,069 | 30,328 |
+| OUTCOME_OF | 4,467 | 60 | 4,527 | 6,015 |
+| CONTRAINDICATED_IN | 2,652 | 0 | 2,652 | 3,943 |
+| INHIBITS | 802 | 56 | 858 | 1,379 |
+| METABOLIZED_BY | 568 | 39 | 607 | 1,010 |
+| INDUCES | 266 | 26 | 292 | 507 |
+| **Total** | **76,172** | **1,510** | **77,682** | **146,238** |
+
+Certainty of the relations: definite 60,970, possible 15,658, unknown 1,054. Interactions by `ddi_type`: advise 4,545, int 3,267, mechanism 2,767, effect 2,490; negation is most frequent among mechanism statements (358 of 2,767, "did not alter the pharmacokinetics"). Significance of interactions: significant 4,220, not significant 436 (154 of them negated), unspecified 8,413. 1,338 relations come from combination-product labels and are kept but flagged (decision 2026-12-29: not loaded as edges); 2,598 have an ambiguous object (several identifiers) and 661 an ambiguous subject.
+
+CONTRAINDICATED_IN has no negated relation, as expected: contraindications assert, and "should not be administered" is advice, not negation.
+
 ## Evaluation
 
 All extraction scores below are computed on the test half of the stratified gold group (26 annotated sentences of the 75 planned; see the sample-size caveat above), never on the calibration half. Negation and certainty are reported on the test half alone and on the test half plus the negation supplement.
@@ -300,9 +350,43 @@ All extraction scores below are computed on the test half of the stratified gold
 
 > **[SLOT: normalisation]** Accuracy of identifiers for correctly detected mentions, per type and per cascade method (exact, variant, fuzzy, embedding); share of gold mentions annotated NONE and how often the pipeline correctly leaves them unmapped. Effect of including or excluding drug names from outside the Prescribable subset. **Limitation (2026-12-29):** the gold identifiers were assigned by a language model with no human verification, so these figures measure agreement with that model and have no independent reference. They may also overstate accuracy where the model and the pipeline share string-matching errors. State this alongside every normalisation figure and in the paper's limitations (see *Limitation: normalisation has no independent reference* above).
 
-> **[SLOT: DDIExtraction 2013]** Drug mention recognition on the DDIExtraction 2013 test sets (DrugBank and MedLine), with the policy for the *group* and *drug_n* entity types.
+**DDIExtraction 2013 (step 2.7; `src/extract/ddi2013_score.py`).** DDIExtraction 2013 is an independent human-annotated reference, so these are measured scores; it covers drugs and interactions only. Neither the detector nor the rules were tuned on it. Its entity offsets are end-inclusive and were converted to end-exclusive (checked on all 18,442 continuous entities).
 
-> **[SLOT: negation, certainty, relations (steps 2.5–2.6)]** Negation and certainty scores on stratified and on stratified plus supplement, reported separately; relation extraction precision, recall and F1 per relation type; interaction-type accuracy against the DDIExtraction 2013 definitions.
+*Subtask 1: drug mention detection* (NER test set: 665 sentences, 686 entities: drug 351, group 155, drug_n 121, brand 59). *drug* and *brand* count as drug mentions, *group* as our DRUG_CLASS, and *drug_n* is scored for detection only (plan §2). Spans are matched one to one regardless of type.
+
+| System | Match | All P / R / F1 | DrugBank F1 | MedLine F1 |
+|---|---|---|---|---|
+| Dictionary (step 2.3, with false-positive rules) | exact | 0.854 / 0.682 / 0.759 | 0.820 | 0.707 |
+| | overlap | 0.887 / 0.708 / 0.788 | 0.852 | 0.734 |
+| scispaCy CHEMICAL | exact | 0.705 / 0.637 / 0.669 | 0.749 | 0.613 |
+| | overlap | 0.797 / 0.720 / 0.757 | 0.838 | 0.699 |
+| Combined | exact | 0.743 / 0.816 / 0.778 | 0.858 | 0.720 |
+| | overlap | 0.780 / 0.857 / 0.817 | 0.907 | 0.751 |
+
+Combined recall by gold type (overlap): drug 0.960, drug_n 0.893, brand 0.729, group 0.645. Group mentions found by DRUG_CLASS spans specifically: 64 of 155 (0.413; DrugBank 0.600, MedLine 0.278). As in the label corpus, scispaCy adds recall (0.708 to 0.857) at a cost in precision, and class mentions are the weakest type.
+
+*Subtask 2: interaction detection and typing, gold entities given* (DDI test set: 1,299 sentences, 5,716 pairs, 979 positive: effect 360, mechanism 302, advise 221, int 96). The step 2.6 interaction rule was applied to each pair: positive when both entities are in one clause, the sentence has interaction wording, and neither is in the scope of a step 2.5 negation trigger; the type comes from the step 2.6 cues.
+
+| Collection | Pairs (positive) | Detection P / R / F1 | Classification P / R / F1 |
+|---|---|---|---|
+| All | 5,716 (979) | 0.217 / 0.873 / 0.347 | 0.181 / 0.728 / 0.289 |
+| DrugBank | 5,265 (884) | 0.213 / 0.896 / 0.344 | 0.176 / 0.743 / 0.285 |
+| MedLine | 451 (95) | 0.284 / 0.663 / 0.397 | 0.252 / 0.589 / 0.353 |
+
+Per type (all, P / R / F1): advise 0.180 / 0.900 / 0.301; effect 0.178 / 0.653 / 0.279; mechanism 0.272 / 0.788 / 0.404; int 0.063 / 0.427 / 0.111. The rule has high recall and low precision. It was built for label sentences, whose subject is the implied label drug and whose named drugs are usually all partners of it; in DDIExtraction sentences several drugs are named and only some pairs interact, and a clause-level rule cannot tell which. This is a limit of the rule's transfer to a different sentence style, not a measurement of its accuracy on label text, which DDIExtraction cannot give.
+
+*Negation, measured indirectly.* Of the 4,737 negative pairs, the rule without its negation condition marks 3,459 positive and with it 3,092: the negation triggers remove 367 false positives (10.6%) at the cost of 13 true positives. Detection precision rises from 0.201 to 0.217 and recall falls from 0.887 to 0.873.
+
+**Relations and context attributes against the gold set (step 2.7; `src/extract/gold_score.py`).** The reference is the frozen first annotation (`gold_first_annotation.json`, SHA-256 recorded in each result file). **Every figure in this paragraph is agreement with accepted LLM output, not measured correctness**: the mentions, relations and attributes of G006–G050 are the accepted LLM pre-annotation, with no independent human check yet (*An independent reference is still obtainable*, above). Relations are compared per sentence as (type, subject, object), with the label drug as one end and character spans matched by overlap for the others; identifiers are not compared, so normalisation does not affect these scores. Rules were revised on the calibration half only; the scores below are from the test half, scored once with the rules frozen (context v2, relations v2).
+
+| Split (sentences) | Relations (gold) | Precision [95% CI] | Recall [95% CI] | F1 |
+|---|---|---|---|---|
+| Test (26) | 36 | 0.913 [0.732, 0.976] | 0.583 [0.422, 0.729] | 0.712 |
+| Calibration (24), for reference | 49 | 0.862 [0.694, 0.945] | 0.510 [0.375, 0.644] | 0.641 |
+
+Test half by type (P / R / F1, true positives / predicted / gold): CAUSES 0.938 / 0.682 / 0.789 (15 / 16 / 22); INTERACTS_WITH 1.000 / 0.444 / 0.615 (4 / 4 / 9); CONTRAINDICATED_IN 1.000 / 1.000 / 1.000 (2 / 2 / 2); INHIBITS 0.000 / 0.000 / 0.000 (0 / 1 / 3). On the 21 matched test relations, polarity agrees 21 of 21, certainty 20 of 21 (0.952 [0.773, 0.992]), `ddi_type` 4 of 4 and significance 2 of 4. All gold relations are affirmed, so polarity agreement here says nothing about negation (Negation size check, above). Most missed relations on the calibration half trace to mention detection (for example "abuse, misuse, and addiction", "SGLT2", "beta-receptors" and "other potentially hepatotoxic drugs" were not detected), which step 2.6 cannot recover; detection was not changed in this step.
+
+*G001–G005.* These five sentences were annotated by the first annotator from scratch and then corrected against the guidelines after a model review (above); their identifiers, like all others, were assigned by the LLM. They contain 2 gold relations in each half (calibration: 0 of 2 found, 1 predicted; test: 2 of 2 found, 3 predicted). Five sentences estimate nothing; the figures are given only so that the two parts of the gold set are reported separately.
 
 ## Design decisions across the phase
 
@@ -315,6 +399,10 @@ All extraction scores below are computed on the test half of the stratified gold
 - **Reproducibility.** Fixed seeds per sampling stage; pinned model revisions and package versions; separate environments where library requirements conflict; the extractor's git commit on every mention row; remote lookups (RxNav, model weights) cached on disk.
 
 ## Open questions
+
+- **Relation recall is bounded by detection.** On the calibration half most missed relations come from undetected mentions. Detection changes should come from Phase 2's own evaluation of detection (the mention-detection slot), not from relation scores.
+- **DDIExtraction pairs.** The label rule pairs the label drug with every partner; in sentences that name several drugs it cannot tell which pairs interact (subtask 2 precision 0.217). A pair-level rule (syntactic path between the two drugs) could be developed on the DDIExtraction training set and checked on its test set.
+- **Overwritten log.** Running the DDIExtraction mode of `ner_spans.py` on 2026-12-29 overwrote `logs/ner_spans.log` from the step 2.3 label run (the two modes then shared a logger; the DDI mode now has its own). The label output `ner_spans.parquet` is unchanged (266,743 entities), and the step 2.3 figures in this entry were written on 2026-12-24, before the log was overwritten; the scispaCy label run would have to be repeated to regenerate the log itself.
 
 - **Entity type of multi-type spans.** 115,556 spans are found in more than one dictionary, mostly as both CONDITION and REACTION; the section-and-context rule that settles the type belongs to steps 2.5–2.6.
 - **Longer suppressed names.** A longer name that is then suppressed can hide a shorter genuine mention (11 spans, e.g. "mycobacterium tuberculosis", suppressed as an organism, hides the condition "tuberculosis"). The matcher could fall back to the next-longest match when a span is suppressed.

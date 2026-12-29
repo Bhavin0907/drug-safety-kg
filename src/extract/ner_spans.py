@@ -14,6 +14,12 @@ Output: data/processed/ner_spans.parquet, one row per entity: sent_id, spl_id, s
 span_start/span_end (offsets into the unit text), section_start/section_end (offsets into the stored
 section text), text, ner_label, ner_model, spacy_version, scispacy_version.
 Log: logs/ner_spans.log (progress every 100 labels).
+
+    .venv-ner\\Scripts\\python -m src.extract.ner_spans --ddi
+runs the same model over the DDIExtraction 2013 test sentences (splits test_ner and test) for the
+step 2.7 detection score, writing data/processed/ddi2013_ner_spans.parquet (sentence_id, split,
+collection, span_start, span_end, text, ner_label, ner_model) and logs/ner_spans_ddi.log; the
+label outputs are not touched.
 """
 from __future__ import annotations
 
@@ -63,5 +69,25 @@ def main() -> None:
     log.info("by section: %s", out.groupby(["section", "ner_label"]).size().unstack(fill_value=0).to_dict("index"))
 
 
+def ddi() -> None:
+    log = get_logger("ner_spans_ddi")  # own log file: logs/ner_spans.log belongs to the label run
+    start_logging(log)
+    warnings.filterwarnings("ignore", category=FutureWarning)
+    nlp = spacy.load(MODEL, disable=DISABLE)
+    model = f"{MODEL} {nlp.meta['version']}"
+    u = pd.read_parquet(PROCESSED / "ddi2013_sentences.parquet")
+    u = u[u.split.isin(["test_ner", "test"])]
+    rows = []
+    for r, doc in zip(u.itertuples(index=False), nlp.pipe(u.text.tolist(), batch_size=256)):
+        for e in doc.ents:
+            rows.append((r.sentence_id, r.split, r.collection, e.start_char, e.end_char, e.text, e.label_))
+    out = pd.DataFrame(rows, columns=["sentence_id", "split", "collection", "span_start", "span_end", "text",
+                                      "ner_label"]).assign(ner_model=model)
+    out.to_parquet(PROCESSED / "ddi2013_ner_spans.parquet", index=False)
+    log.info("DDIExtraction 2013 test sentences: %d; entities %d (%s)", len(u), len(out),
+             out.ner_label.value_counts().to_dict())
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+    ddi() if "--ddi" in sys.argv[1:] else main()
