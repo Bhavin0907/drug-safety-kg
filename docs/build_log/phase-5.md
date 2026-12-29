@@ -71,10 +71,12 @@ Label effective dates range from 2019-12-18 to 2027-01-01; 47 passages come from
 | Reaction | 134,318 | 134,318 | 3,514 | 49,347 | 0 |
 | Condition | 125,502 | 123,517 | 1,773 | 46,622 | 2,262 |
 | Drug | 92,772 | 84,784 | 1,086 | 52,715 | 736 |
-| DrugClass | 26,691 | 24,428 | 409 | 13,575 | 10,740 |
+| DrugClass | 26,691 | 26,691 | 436 | 14,023 | 13,238 |
 | Target | 8,307 | 8,307 | 309 | 3,483 | 5,270 |
 
-85,600 passages (79.7%) mention at least one graph node besides their own label's drug; the other 21,797 can be retrieved only through text similarity, never through a graph link. Drug mentions outside the graph (7,988 links) name drugs outside the SIDER-based drug universe. Ambiguity is concentrated in classes and targets, where the same name occurs in several vocabularies (DrugClass) or in several organisms (*renin* resolves to six DrugCentral targets). A span typed both as a condition and as a reaction (such as *diarrhea*) is linked as both, and the query intent decides which link a claim uses. Passages are not loaded into Neo4j, so the graph schema is unchanged.
+85,643 passages (79.7%) mention at least one graph node besides their own label's drug; the other 21,754 can be retrieved only through text similarity, never through a graph link. Drug mentions outside the graph (7,988 links) name drugs outside the SIDER-based drug universe. Ambiguity is concentrated in classes and targets. In DrugClass it mostly reflects one concept held in several vocabularies: *MAO inhibitors* resolves to the FDA class, the MeSH class and the DrugCentral DDI class of the same name. In Target it reflects several organisms: *renin* resolves to six DrugCentral targets.
+
+*Identifier mismatch, found and fixed in step 5.3.* Phase 2 names a DrugCentral DDI class by its numeric `drug_class_id` (e.g. `dc_ddiclass:7740`), whereas Phase 3 keys the class node by its name (`dc_ddiclass:Monoamine Oxidase Inhibitors`). In the first build of the corpus, all 2,263 mentions of DDI classes therefore failed to resolve. These are the classes that carry DrugCentral's class-level interaction assertions, so a question about *MAO inhibitors* would have missed exactly the edges that answer it. The resolver now maps one form to the other through the DrugCentral class table, and every DrugClass link resolves. Phase 2 outputs are unchanged. The figures above are from the corrected build. A span typed both as a condition and as a reaction (such as *diarrhea*) is linked as both, and the query intent decides which link a claim uses. Passages are not loaded into Neo4j, so the graph schema is unchanged.
 
 ### Step 5.2: Dense and BM25 indexes
 
@@ -90,7 +92,31 @@ Label effective dates range from 2019-12-18 to 2027-01-01; 47 passages come from
 
 Together, the first two observations show that the channels fail in complementary ways. The vector channel reaches label evidence that the graph does not hold (label-derived edges are absent by design), but it cannot tell related drugs apart and returns text even for drugs it has none for. The graph channel keys on identifiers and so cannot confuse drugs, but it is blind to label evidence and to drugs outside its universe. The observations also lead to two design choices in the fusion step. First, a passage supports a claim only when it comes from the subject drug's own label or mentions the subject drug, as resolved by the links of step 5.1; the vector channel thus inherits the graph's identifier discipline at the claim level. Second, a query whose drug is not in the graph, or has no label passages, is reported as such, rather than answered with a related drug's text. Retrieval quality is measured in step 5.8.
 
+### Step 5.3: Query entity linking
+
+The graph channel starts from the nodes a question names. A missed link therefore yields no graph evidence, and a wrong link yields another drug's evidence. The linker (`src/retrieval/link.py`) maps the mentions in a question to graph nodes through a four-stage cascade, and every link records the stage that produced it and its score.
+
+1. **Dictionary.** The Phase 2 longest-match dictionary search and its false-positive rules (so *placebo* is never a drug). Phase 2 requires a capital letter for brand names, to avoid clashes with common words. A question typed without capitals after its first character carries no case information, so brand names of five or more letters that are not also a reaction, condition, class or target name may match in lower case (*coumadin*).
+2. **Variant.** Words that no dictionary match covers are split into phrases at stopwords, punctuation and a list of question and cue words (`non_entity_words`). Each phrase is rewritten by the deterministic Phase 2 rules (plural, abbreviation and word order; *INR* → *international normalised ratio*). One query-specific rule is added. A direction word before a reaction (*raise blood pressure*, *increase the INR*) also yields the directional MedDRA term (*blood pressure increased*, *international normalised ratio increased*). The neutral reading is kept beside it.
+3. **Fuzzy.** A remaining word of five or more letters that never occurs in label text is a typo candidate and is matched against drug names (rapidfuzz ratio ≥ 0.85; *warfrin* → warfarin, 0.93). Requiring absence from the label vocabulary keeps real words, such as *interact* (0.80 against *mint extract*), out of fuzzy matching.
+4. **Embedding.** What is left of a phrase is compared, using the Phase 2 SapBERT model, with the 23,613 non-drug dictionary keys that resolve to graph nodes (cosine ≥ 0.75). As in the dictionary step, a phrase may be read both as a reaction and as a condition, so the best key of each of these two types is accepted (*QT prolongation* → the condition *prolonged QT interval*, 0.96, and the reaction *electrocardiogram QT prolonged*, 0.94).
+
+The fuzzy and embedding thresholds are provisional. They were set by inspecting a few examples and are not calibrated; links from these stages carry their scores, so that later steps can weight them. Links are resolved to node keys as in step 5.1. A target name that resolves to human and non-human targets keeps the human ones. For each linked drug, the linker reports whether the drug is in the graph and whether it has label passages, so that a question about a drug outside the graph or without a label is reported as such, as step 5.2 requires. Embeddings of MedDRA-derived keys are held in memory only, so no MedDRA list is written to disk; the other key embeddings are cached.
+
+**Development queries.** Twenty-four development questions (`config/dev_queries.yaml`) check the rules. Their expected links were written from the meaning of each question and looked up in the graph by name. They are for debugging only: they were written while building the rules, they will stay disjoint from the Phase 6 gold set, and no result on them is reported as an evaluation. The first run passed 20 of 24. Three failures were rule gaps, now fixed:
+- the embedding stage kept only the overall top key, so *QT prolongation* became a condition and lost its reaction reading;
+- direction words were discarded, so *raise blood pressure* and *increase the INR* linked only to neutral terms.
+
+The fourth failure was an expectation that was too narrow. *Liver damage* linked to the MedDRA term *hepatocellular damage* (0.85), a fair reading the expected list had missed. The term was added to the list after the run, and the file records the revision. After the fixes, all 24 pass. The 61 links are 47 dictionary, 1 dictionary with relaxed case, 3 variant, 2 fuzzy and 8 embedding.
+
+The development questions also show that the linker reports what it cannot link:
+- *isotretinoin* resolves to its RxNorm identifier and is reported as outside the graph, instead of being matched to acitretin;
+- *rofecoxib* and *cerivastatin* are reported as graph drugs without label passages.
+
+One borderline link, *less effective* → *product ineffective* (0.76), turns an interaction question (*Is clopidogrel less effective with omeprazole?*) into one that also names a reaction. The intent rules of step 5.4 must weigh the two drugs above that link.
+
 | Step | Script | Purpose |
 |---|---|---|
 | 5.1 | `src/retrieval/corpus.py` | Passage table from FDA label sentences, with provenance and links to graph nodes |
 | 5.2 | `src/retrieval/dense_index.py`, `src/retrieval/bm25_index.py` | MedCPT passage embeddings; BM25 index |
+| 5.3 | `src/retrieval/link.py` | Query entity linking: dictionary, variant, fuzzy and SapBERT cascade; development queries in `config/dev_queries.yaml` |

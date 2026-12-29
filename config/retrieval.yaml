@@ -54,3 +54,61 @@ bm25:
   b: 0.75
   stopwords: english          # bm25s built-in English list
   stemmer: null                # no stemming (would need PyStemmer); a stemmed variant can be a Phase 6 check
+
+# ---------------------------------------------------------------------------------------------------------
+# Step 5.3: query entity linking (src/retrieval/link.py). A cascade; each link records its method and score.
+#   1 dictionary   Phase 2 longest match (src/extract/mentions.Matcher) and its false-positive rules
+#   2 variant      Phase 2 deterministic rewrites (plural, abbreviation, word order) of leftover phrases
+#   3 fuzzy        single leftover words against drug names (typos)
+#   4 embedding    SapBERT nearest key for leftover phrases (lay terms: "kidney damage" -> renal injury)
+# Thresholds of 3 and 4 are PROVISIONAL, set by inspection of a few examples, not calibrated; the
+# development queries (config/dev_queries.yaml) check them, and they are reported with every result.
+linking:
+  # Brand names need a capital letter in Phase 2 (match_case = capitalised) to avoid common-word clashes.
+  # In a question typed without capitals after the first character, case carries no information, so
+  # brand names may match in lower case, if long enough and not also a reaction/condition/class/target.
+  brand_case_relaxed:
+    enabled: true
+    min_length: 5
+  # Words that are never entities in a question: question words and intent cues. Together with the
+  # BM25 English stopwords they split leftover text into candidate phrases.
+  non_entity_words: [can, could, does, do, did, is, are, was, were, will, would, should, may, might, must,
+                     what, which, who, whom, how, why, when, where, whether, if, any, much, many, there,
+                     take, taking, taken, use, using, used, give, given, combine, combined, combining,
+                     together, along, safe, safely, okay, ok, risk, risks, risky, danger, dangerous,
+                     cause, causes, caused, causing, lead, leads, associated, association, linked, related,
+                     interact, interacts, interaction, interactions, interacting, mix, mixing,
+                     side, effect, effects, adverse, reaction, reactions, event, events, problem, problems,
+                     contraindicated, contraindication, contraindications, avoid, avoided, allowed,
+                     patients, patient, people, person, someone, me, i, my, we, you,
+                     work, works, working, mechanism, action, act, acts, target, targets,
+                     increase, increases, increased, decrease, decreases, decreased, raise, raises, lower, lowers,
+                     level, levels, drug, drugs, medicine, medicines, medication, medications, pill, pills,
+                     known, common, serious, severe, possible, happen, happens, get, also, other,
+                     # function words missing from the 33-word Lucene stopword list used by bm25s
+                     from, than, after, before, while, during, about, its, has, have, had, been, being,
+                     so, too, very, all, some, both, either, his, her, them, our]
+  # Direction words before a reaction span: "raise blood pressure" -> also try "blood pressure increased",
+  # "low blood sugar" handled by the embedding step. Follows the Phase 2 word-order rule (normalise.ORDER).
+  # Up to `skip` determiners may stand between the word and the span ("increase the INR").
+  direction:
+    increased: [increase, increases, increased, increasing, raise, raises, raised, raising, elevate, elevates,
+                elevated, high, higher, boost, boosts]
+    decreased: [decrease, decreases, decreased, decreasing, lower, lowers, lowered, lowering, reduce, reduces,
+                reduced, low, drop, drops]
+    skip: [the, a, an, my, your, their, his, her, its]
+  fuzzy:
+    scorer: ratio             # rapidfuzz fuzz.ratio, scaled to [0, 1]
+    threshold: 0.85            # PROVISIONAL: typos seen at 0.89-0.95; real words below 0.81
+    min_length: 5
+    vocabulary_gate: true      # only words that never occur in label text (BM25 vocabulary) are typo candidates
+  embedding:
+    threshold: 0.75            # PROVISIONAL: SapBERT cosine; lay terms seen at 0.76-0.96
+    top_k: 3                   # candidates kept on the link for inspection
+    # As in the dictionary step, a phrase may be read both as a reaction and as a condition: the best key of
+    # each of these two types is accepted if it reaches the threshold. A class or target key is accepted
+    # only if it is the best key overall.
+    per_type: [REACTION, CONDITION]
+    # vocabulary: keys of the non-drug dictionaries whose ids resolve to graph nodes. Embeddings of
+    # MedDRA-derived keys (reactions, condition PTs) are kept in memory only (no MedDRA list on disk);
+    # the others are cached in data/processed/retrieval/linker_cache/.

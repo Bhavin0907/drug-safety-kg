@@ -68,9 +68,16 @@ def node_maps() -> dict[str, dict[str, str]]:
             cond_dc.setdefault(f"dc_concept:{c}", r["key"])
         if r["pt"]:
             cond_pt.setdefault(f"pt:{r['pt']}", r["key"])
+    classes = {r["key"]: r["key"] for r in rows["DrugClass"]}
+    # Phase 2 names a DrugCentral DDI class by its numeric drug_class_id ("dc_ddiclass:7740"); Phase 3 keys
+    # the node by class_name ("dc_ddiclass:Monoamine Oxidase Inhibitors"). Map the first to the second.
+    ddi = pd.read_parquet(PROCESSED / "drugcentral_drug_class.parquet", columns=["drug_class_id", "class_name"])
+    for cid, name in ddi.drop_duplicates("drug_class_id").itertuples(index=False):
+        if f"dc_ddiclass:{name}" in classes:
+            classes.setdefault(f"dc_ddiclass:{cid}", f"dc_ddiclass:{name}")
     maps = {"Drug": drug, "Reaction": {f"pt:{r['key']}": r["key"] for r in rows["Reaction"]},
             "Condition_dc": cond_dc, "Condition_pt": cond_pt,
-            "DrugClass": {r["key"]: r["key"] for r in rows["DrugClass"]},
+            "DrugClass": classes,
             "Target": {r["key"]: r["key"] for r in rows["Target"]}}
     for k, v in maps.items():
         log.info("  node map %-13s %8d ids", k, len(v))
