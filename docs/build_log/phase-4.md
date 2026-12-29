@@ -1,6 +1,6 @@
-# Phase 4: Uncertainty Propagation (draft, in progress)
+# Phase 4: Uncertainty Propagation (complete)
 
-This entry is written while Phase 4 is under way. It records design decisions as they are made, so that the reasons are captured at the time; the full entry (what was built, statistics, results tables, figures) is completed when the phase ends.
+Phase 4 is complete at confidence configuration `provisional-2026-12-28.4` and scoring configuration `scoring-2026-12-28` (2026-12-29). The design decisions below were recorded as they were made, so that the reasons are captured at the time; the results that follow use the final configurations.
 
 ## Design decisions
 
