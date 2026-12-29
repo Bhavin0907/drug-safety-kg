@@ -229,6 +229,8 @@ The carry-over is **bidirectional**. Metformin is the origin of 15 flagged edges
 
    Terms where only one drug pair meets the rule are not flagged as clusters but carry a separately named flag, `two_drug_cooccurrence` (26 edges on 13 terms, 7 drugs), so that Phase 4 can weight the two cases apart. Twelve of the 13 terms are standard two-drug regimens: tacrolimus with mycophenolate on 11 transplant terms (for example *polyomavirus-associated nephropathy*, forced co-listing on at least 44% of 2,345 reports), and sugammadex with rocuronium on *recurrence of neuromuscular blockade*. The thirteenth, omeprazole with esomeprazole on at least 27% of the 4,638 *nephrogenic anaemia* reports, is not a regimen and resembles the proton-pump-inhibitor pattern above. The same limitation applies.
 
+7. **SIDER indications from text mentions (7,357 edges; identified in Phase 5).** 63.5% of SIDER `INDICATED_FOR` edges (7,357 of 11,590) rest on SIDER's `text_mention` method alone, which records a condition co-mentioned with the drug in label text rather than an asserted indication. Agreement with DrugCentral indications is 12.5%, against 27.4% for NLP-derived edges. The edges are retained with their method recorded. No Phase 4 scoring rule currently reads them, since indication-based flags use DrugCentral, but any future use of SIDER indications would inherit this imprecision.
+
 ## Design decisions across the phase
 
 - **Shared nodes, separate edges.** Nodes are identities and are shared across sources; relationships are assertions and are never shared. Conditions are joined across DrugCentral and SIDER by UMLS CUI, and drugs by RxCUI, while each source's edges stay distinct (Novelty 1).
