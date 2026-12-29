@@ -76,6 +76,18 @@ Label effective dates range from 2019-12-18 to 2027-01-01; 47 passages come from
 
 85,600 passages (79.7%) mention at least one graph node besides their own label's drug; the other 21,797 can be retrieved only through text similarity, never through a graph link. Drug mentions outside the graph (7,988 links) name drugs outside the SIDER-based drug universe. Ambiguity is concentrated in classes and targets, where the same name occurs in several vocabularies (DrugClass) or in several organisms (*renin* resolves to six DrugCentral targets). A span typed both as a condition and as a reaction (such as *diarrhea*) is linked as both, and the query intent decides which link a claim uses. Passages are not loaded into Neo4j, so the graph schema is unchanged.
 
+### Step 5.2: Dense and BM25 indexes
+
+**Dense index** (`src/retrieval/dense_index.py`). Each passage is embedded by the MedCPT article encoder (revision `d05a736`) as the pair (title, text), taking the final-layer [CLS] vector, as in the model card. Similarity is the inner product, since MedCPT vectors are not normalised; their norms range from 8.19 to 9.45. Passages are a median of 40 tokens long. 78 passages exceed the encoder's 512-token limit and are truncated. The longest, 2,713 tokens, is a table rendered as one sentence. Encoding ran on CPU in 27.7 minutes, over passages sorted by length, and was written in resumable shards. The index is an exact 107,397 × 768 matrix; at this size no approximate nearest-neighbour structure is needed. Queries are embedded by the paired MedCPT query encoder (revision `d83a36c`, at most 64 tokens).
+
+**BM25 index** (`src/retrieval/bm25_index.py`). The same passages are indexed as title plus text with bm25s 0.3.18 (Lucene variant, k1 = 1.2, b = 0.75). Text is lower-cased and split into words of at least two characters, with the English stopword list and no stemming. The vocabulary has 21,924 terms; passages have a median of 19 tokens after stopword removal, and none is empty. The index builds in 2.2 seconds.
+
+**Smoke queries.** Four hand-written questions were run against both indexes, to inspect behaviour rather than to measure it. Two observations shaped the later steps.
+- **Neighbouring drugs.** For *What adverse reactions does isotretinoin cause?*, all three dense hits come from the acitretin label, a related retinoid. The corpus has no isotretinoin label, so the encoder returned the closest drug it knew. For *How does omeprazole work?*, all three come from esomeprazole warnings, although the corpus holds three omeprazole mechanism-of-action passages. Text similarity alone does not separate closely related drugs, and it does not report that the asked-about drug has no label.
+- **Lexical versus dense.** On *Does fluconazole increase warfarin levels?*, BM25 returned digoxin interaction sentences that share the words *increase* and *levels*, while the dense index ranked the fluconazole sentence *Dose adjustment of warfarin may be necessary* second. On the metformin contraindication question, both found metformin passages, and only the dense index returned the contraindication itself.
+
+These observations support two design choices of the fusion step. First, a passage supports a claim only when it comes from the subject drug's own label or mentions the subject drug, as resolved by the links of step 5.1. Second, a query whose drug has no label passages is reported as such, rather than answered from a neighbouring drug's text. Retrieval quality is measured in step 5.8.
+
 | Step | Script | Purpose |
 |---|---|---|
 | 5.1 | `src/retrieval/corpus.py` | Passage table from FDA label sentences, with provenance and links to graph nodes |

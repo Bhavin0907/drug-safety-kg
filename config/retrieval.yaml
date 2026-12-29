@@ -52,5 +52,5 @@ bm25:
   method: lucene               # bm25s scoring variant
   k1: 1.2                      # Lucene / Elasticsearch defaults
   b: 0.75
-  stopwords: en
+  stopwords: english          # bm25s built-in English list
   stemmer: null                # no stemming (would need PyStemmer); a stemmed variant can be a Phase 6 check

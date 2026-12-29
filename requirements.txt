@@ -20,3 +20,5 @@ safetensors==0.8.0
 pyyaml==6.0.5
 # Phase 4 step 4.1: gamma quantiles for the IC025 credibility bound (already installed via scikit-learn)
 scipy==1.17.1
+# Phase 5 step 5.2: BM25 index over label passages
+bm25s==0.3.18
