@@ -342,6 +342,51 @@ Certainty of the relations: definite 60,970, possible 15,658, unknown 1,054. Int
 
 CONTRAINDICATED_IN has no negated relation, as expected: contraindications assert, and "should not be administered" is advice, not negation.
 
+### Step 2.8: Label relations in the graph
+
+**Snapshot of the pre-label graph.** Phase 6 compares retrieval with and without label-derived edges, so the graph was preserved before any were loaded, in two independent ways (`src/kg/snapshot.py`). (1) A *manifest*, committed as `docs/kg/snapshots/pre_label_edges.json`, lists the relationship counts by source and type and the node counts by label, with two SHA-256 digests over all 1,197,022 relationships sorted by type and `edge_id`: one over the identifiers alone and one over a canonical JSON line per relationship holding its type, both end-node keys and every property (`bf8c814b…7f57` and `29426133…36f8`). (2) An online, compressed `neo4j-admin` backup of the database (Neo4j 2026.11 Enterprise), taken 2026-12-29T15:36:49Z, stored outside version control in `data/processed/kg/snapshots/pre_label_edges/` (1,054,669,888 bytes; its SHA-256 is in the manifest). The manifest was computed before and after the backup and was identical, so the graph did not change while it was taken. Because every label edge carries `source = "FDA label"`, the pre-label configuration is the live graph with that source filtered out; `snapshot.py verify` recomputes both digests under that filter and compares them with the manifest.
+
+**Polarity guard, tested before loading.** A negated label relation ("no clinically significant interaction was observed") is stored as an edge with `polarity = "negated"`, so that the denial itself is evidence that can be retrieved and audited, but it must never be read as an assertion. Every query that reads relationships as claims now excludes negated edges through one shared condition (`src/kg/common.py`: `affirmed()` for one relationship, `AFFIRMED_PATH` for every relationship of a path; edges of other sources have no polarity and count as affirmed). It is applied in Phase 4 path enumeration (all path and interaction-shape queries), the edge universe and direct claim tables of the scoring step, the sensitivity analysis's edge load, the Phase 5 graph retriever's mechanism and near-match queries, and the context package's indicated-and-contraindicated check. The check is an automated test, not an inspection (`tests/test_negation_guard.py`, 15 tests, run with `pytest`), and it was committed before any edge was loaded:
+- *static*: every Cypher string in `src/` that matches a relationship pattern must use the guard or be on an explicit allowlist that gives a reason (loaders and maintenance jobs that write properties on named non-label sources, the snapshot hash; two path-query fragments that are always completed by the guarded clause, a FAERS join onto an already guarded edge, and one read of the confidence-parameter label for a report); a new unguarded reader fails the suite, and a test shows that the checker reports a planted unguarded query;
+- *behavioural*: inside a transaction that is always rolled back, test drugs, reactions, conditions and classes are joined by negated edges and affirmed control edges, including a negated class–class interaction in the middle of a 3-edge class-mediated path; the real query functions must return every control and no negated edge, and a mutation test shows that the same query with the guard removed does return the negated edge;
+- *post-load*: every negated FDA-label edge of a type that paths traverse is absent from the paths between its own two endpoints.
+
+Before loading, no edge in the graph had a polarity property, so the guard changed no Phase 4 or Phase 5 result.
+
+**Loading (`src/kg/load_label.py`).** Each relation becomes one edge with `source = "FDA label"`, never merged with a curated or FAERS edge of the same pair (Novelty 1). Provenance on every edge: `source_ref` (SPL set ID), `spl_id`, label version, `source_date` (the label's effective date), `evidence_class = regulatory_label`, `extraction_method`, extractor and loader commits, rule IDs, evidence-sentence IDs and their count, sections, a highlights flag, and the step 2.5 attributes (polarity, certainty, placebo comparison, population conditions; for interactions `ddi_type`, significance and the RxCUI of the label that states it). Edges are created only between existing nodes. Drug–drug interactions are stored from the lower to the higher RxCUI, as the DrugCentral ingredient edges are. Three relation types new to the graph, INHIBITS, INDUCES and METABOLIZED_BY (Drug → Target), were added to the schema with the same required-property and identifier constraints as the others. OUTCOME_OF is not an edge type: an affirmed outcome ("increased risk of bleeding") is folded into the INTERACTS_WITH edge of the same label, partner and sentence as `outcome_pt_keys` (1,438 interaction edges carry at least one), because the outcome qualifies the interaction rather than standing as a separate claim about the partner.
+
+Of 77,682 relations, 10,075 were not loaded, each for the first reason that applies:
+
+| Reason | Relations |
+|---|---|
+| From a combination-product label (decision 2026-12-29) | 1,338 |
+| An end maps to several identifiers | 3,102 |
+| OUTCOME_OF (folded into interactions, not an edge) | 3,825 |
+| Target relation whose subject is a class, not a drug | 61 |
+| An end has no node in the graph | 1,749 |
+| **Not loaded** | **10,075** |
+
+The 1,749 relations without a node are 1,443 interactions whose partner is outside the graph's drug universe (most often alcohol, cyclosporine, "prothrombin", grapefruit juice, St. John's wort, ethinyl estradiol), 287 contraindications whose condition has no Condition node (275 MedDRA terms, 12 DrugCentral concepts), and 19 target relations of label drugs that have no Drug node.
+
+67,607 edges were loaded from 960 labels (`docs/kg/label_load_counts.json`):
+
+| Relationship | Endpoints | Affirmed | Negated | Edges |
+|---|---|---|---|---|
+| CAUSES | Drug → Reaction | 54,398 | 549 | 54,947 |
+| CONTRAINDICATED_IN | Drug → Condition | 1,607 | 0 | 1,607 |
+| INTERACTS_WITH | Drug – Drug | 7,116 | 553 | 7,669 |
+| INTERACTS_WITH | Drug → DrugClass | 2,330 | 76 | 2,406 |
+| INHIBITS | Drug → Target | 376 | 41 | 417 |
+| INDUCES | Drug → Target | 149 | 17 | 166 |
+| METABOLIZED_BY | Drug → Target | 367 | 28 | 395 |
+| **Total** | | **66,343** | **1,264** | **67,607** |
+
+The graph now holds 1,264,629 relationships. The 1,264 negated edges remain in the graph and in the provenance record, and the guard keeps them out of every claim.
+
+**Edge confidence (config `provisional-2026-12-29.5`; PROVISIONAL, like every value in that file).** Label edges take w_source 1.0 (the top of the evidence ranking) and an evidence strength from the certainty of the statement: definite 1.0, possible 0.8, unknown 0.5. Their recency is 1: openFDA serves only the current version of each label, so a label's effective date is the date of its latest revision, not the age of evidence that something newer has superseded. Decaying on that date instead (labels date from December 2019 to January 2027) would put labels older than about one and a half years below DrugCentral on w_source × recency and break the configured evidence ranking. The effective date is kept as `source_date` for provenance. The FAERS absence factor applies to label CAUSES edges as to SIDER's (8,952 edges with a non-disproportional FAERS pair, 48 with a qualifying exact zero). The confidence step was run for label edges only (`confidence.py --source "FDA label"`), so the other sources keep their stored values, and the ranking check still holds over all sources (effective weights: FDA label 1.000, DrugCentral 0.881, SIDER 0.560, FAERS 0.495).
+
+**Snapshot verified after loading.** `snapshot.py verify` with label edges filtered out reproduced the manifest: 1,197,022 relationships, both digests identical. The pre-label configuration therefore remains exactly reproducible from the live graph, besides the backup. After the final load the full test suite passed (15 of 15, the post-load test included).
+
 ## Evaluation
 
 All extraction scores below are computed on the test half of the stratified gold group (26 annotated sentences of the 75 planned; see the sample-size caveat above), never on the calibration half. Negation and certainty are reported on the test half alone and on the test half plus the negation supplement.
@@ -373,7 +418,7 @@ Combined recall by gold type (overlap): drug 0.960, drug_n 0.893, brand 0.729, g
 | DrugBank | 5,265 (884) | 0.213 / 0.896 / 0.344 | 0.176 / 0.743 / 0.285 |
 | MedLine | 451 (95) | 0.284 / 0.663 / 0.397 | 0.252 / 0.589 / 0.353 |
 
-Per type (all, P / R / F1): advise 0.180 / 0.900 / 0.301; effect 0.178 / 0.653 / 0.279; mechanism 0.272 / 0.788 / 0.404; int 0.063 / 0.427 / 0.111. The rule has high recall and low precision. It was built for label sentences, whose subject is the implied label drug and whose named drugs are usually all partners of it; in DDIExtraction sentences several drugs are named and only some pairs interact, and a clause-level rule cannot tell which. This is a limit of the rule's transfer to a different sentence style, not a measurement of its accuracy on label text, which DDIExtraction cannot give.
+Per type (all, P / R / F1): advise 0.180 / 0.900 / 0.301; effect 0.178 / 0.653 / 0.279; mechanism 0.272 / 0.788 / 0.404; int 0.063 / 0.427 / 0.111. The rule has high recall and low precision. The low precision reflects a genuine limitation of subject-implied pairing, not an implementation fault. The rule was built for label sentences, whose subject is the implied label drug and whose named drugs are usually all partners of it, so it pairs every drug named in an interaction clause. DDIExtraction sentences name several drugs of which only some pairs interact, and pairing by clause cannot tell which. The implementation itself was checked: entity offsets align on all 18,442 continuous entities, and recall of 0.873 shows that the rule finds the interacting pairs it is designed to find. Raising precision needs a different method (a pair-level rule or model), not a correction of this one. The figure measures the rule's transfer to a different sentence style, not its accuracy on label text, which DDIExtraction cannot give.
 
 *Negation, measured indirectly.* Of the 4,737 negative pairs, the rule without its negation condition marks 3,459 positive and with it 3,092: the negation triggers remove 367 false positives (10.6%) at the cost of 13 true positives. Detection precision rises from 0.201 to 0.217 and recall falls from 0.887 to 0.873.
 
@@ -388,6 +433,15 @@ Test half by type (P / R / F1, true positives / predicted / gold): CAUSES 0.938 
 
 *G001–G005.* These five sentences were annotated by the first annotator from scratch and then corrected against the guidelines after a model review (above); their identifiers, like all others, were assigned by the LLM. They contain 2 gold relations in each half (calibration: 0 of 2 found, 1 predicted; test: 2 of 2 found, 3 predicted). Five sentences estimate nothing; the figures are given only so that the two parts of the gold set are reported separately.
 
+**Relation recall is bounded by mention recall (step 2.8; `src/extract/gold_miss_causes.py`).** Each gold relation missed in step 2.7 was traced to its ends. Every end other than the label drug was looked up, by character overlap, among the mentions of its sentence: a step 2.5 mention the rules can use (*available*), a scispaCy-only mention with no accepted identifier (*NER-only*, waiting for the fuzzy and SapBERT cut-offs of step 2.4b), a mention removed by a false-positive rule, or nothing (*undetected*). Each miss is attributed to its weakest end. The reference is the same first annotation, so these are again agreement figures.
+
+| Split | Gold | Missed | End undetected | End NER-only (step 2.4b) | Both ends available (rule miss) | Type not extracted (TREATS) |
+|---|---|---|---|---|---|---|
+| Test | 36 | 15 | 8 | 3 | 4 | 0 |
+| Calibration | 49 | 24 | 17 | 4 | 2 | 1 |
+
+On the test half, 11 of the 15 misses have an end that the relation rules never see; the rules themselves account for 4, three of them in one sentence (G046). Relation recall is therefore bounded by mention recall, not by the relation rules, and the binding gaps are the detection steps that were deferred. First, the 45,985 scispaCy-only mentions that have no deterministic identifier and wait for step 2.4b ("oral contraceptives", "hepatic dysfunction", "other potentially hepatotoxic drugs", "dibenzazepine derivatives"). Second, strings that neither pass detects ("abuse, misuse, and addiction", "SGLT2", "beta-receptors", "muscarinic receptors", "alpha 2-delta subunit", "dark urine"), mostly receptor and transporter names and reaction phrases outside the dictionaries. With every mention available, the rule misses alone would cap test recall at 32 of 36 (0.889); the measured 0.583 is held down by detection.
+
 ## Design decisions across the phase
 
 - **Offsets, not rewritten text.** No step deletes or rewrites label text. Units, mentions and gold annotations all point into the unmodified section strings, so every extracted fact can be shown with the exact passage it came from, which is the evidence Novelty 1 attaches to an edge.
@@ -400,8 +454,13 @@ Test half by type (P / R / F1, true positives / predicted / gold): CAUSES 0.938 
 
 ## Open questions
 
-- **Relation recall is bounded by detection.** On the calibration half most missed relations come from undetected mentions. Detection changes should come from Phase 2's own evaluation of detection (the mention-detection slot), not from relation scores.
-- **DDIExtraction pairs.** The label rule pairs the label drug with every partner; in sentences that name several drugs it cannot tell which pairs interact (subtask 2 precision 0.217). A pair-level rule (syntactic path between the two drugs) could be developed on the DDIExtraction training set and checked on its test set.
+- **Relation recall is bounded by detection.** 11 of 15 test misses (21 of 24 calibration) have an end with no usable mention (Evaluation). Step 2.4b, which accepts fuzzy and SapBERT identifiers for the 45,985 scispaCy-only mentions, is the next lever on relation recall; detection changes should be judged on Phase 2's own evaluation of detection (the mention-detection slot), not on relation scores.
+- **DDIExtraction pairs.** Subject-implied pairing cannot tell which of several named drugs interact (subtask 2 precision 0.217). A pair-level rule (syntactic path between the two drugs) could be developed on the DDIExtraction training set and checked on its test set.
+- **Drug–class interaction edges are not yet traversed.** The 2,406 label edges from a drug to a DrugClass ("strong CYP3A inhibitors", "MAO inhibitors") match no enabled interaction shape: the class-mediated shape joins two classes. A 2-edge shape Drug → DrugClass ← Drug (through IN_CLASS) would use them; adding it is a Phase 4 shape decision and changes path counts, so it has not been made.
+- **Downstream tables predate the label edges.** The Phase 4 claim tables and the Phase 5 claim scores were built on the pre-label graph and have not been rebuilt. For Phase 6 both configurations are needed: the pre-label one filters `source = "FDA label"` (verified above), and retrieval needs a switch that applies the same filter.
+- **Provisional label confidence.** The certainty-based evidence strengths (1.0 / 0.8 / 0.5) and the current-version recency rule are starting values chosen before calibration, like the rest of `config/confidence.yaml`; `sensitivity.py` follows the same rules and can vary them. Interactions marked not clinically significant (significance `not_significant`) are not down-weighted.
+- **Partners outside the drug universe.** 1,443 interaction relations name a partner with no Drug node (alcohol, grapefruit juice, St. John's wort, and drugs such as cyclosporine, ethinyl estradiol and lopinavir that have no Drug node). Whether to add such partners as nodes is a Phase 3 schema decision. "prothrombin" mapped to an RxCUI and should be checked as a normalisation error.
+- **Indication overlap for label contraindications.** `indication_overlap` is set to false on label CONTRAINDICATED_IN edges because the step 3.7 check was written for DrugCentral; it has not been run on them.
 - **Overwritten log.** Running the DDIExtraction mode of `ner_spans.py` on 2026-12-29 overwrote `logs/ner_spans.log` from the step 2.3 label run (the two modes then shared a logger; the DDI mode now has its own). The label output `ner_spans.parquet` is unchanged (266,743 entities), and the step 2.3 figures in this entry were written on 2026-12-24, before the log was overwritten; the scispaCy label run would have to be repeated to regenerate the log itself.
 
 - **Entity type of multi-type spans.** 115,556 spans are found in more than one dictionary, mostly as both CONDITION and REACTION; the section-and-context rule that settles the type belongs to steps 2.5–2.6.

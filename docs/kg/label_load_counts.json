@@ -1,0 +1,306 @@
+{
+  "input_relations": 77682,
+  "excluded": [
+    {
+      "reason": "ambiguous_end",
+      "rel_type": "CAUSES",
+      "polarity": "affirmed",
+      "n": 4
+    },
+    {
+      "reason": "ambiguous_end",
+      "rel_type": "CAUSES",
+      "polarity": "negated",
+      "n": 1
+    },
+    {
+      "reason": "ambiguous_end",
+      "rel_type": "CONTRAINDICATED_IN",
+      "polarity": "affirmed",
+      "n": 698
+    },
+    {
+      "reason": "ambiguous_end",
+      "rel_type": "INDUCES",
+      "polarity": "affirmed",
+      "n": 96
+    },
+    {
+      "reason": "ambiguous_end",
+      "rel_type": "INDUCES",
+      "polarity": "negated",
+      "n": 9
+    },
+    {
+      "reason": "ambiguous_end",
+      "rel_type": "INHIBITS",
+      "polarity": "affirmed",
+      "n": 351
+    },
+    {
+      "reason": "ambiguous_end",
+      "rel_type": "INHIBITS",
+      "polarity": "negated",
+      "n": 15
+    },
+    {
+      "reason": "ambiguous_end",
+      "rel_type": "INTERACTS_WITH",
+      "polarity": "affirmed",
+      "n": 1160
+    },
+    {
+      "reason": "ambiguous_end",
+      "rel_type": "INTERACTS_WITH",
+      "polarity": "negated",
+      "n": 22
+    },
+    {
+      "reason": "ambiguous_end",
+      "rel_type": "METABOLIZED_BY",
+      "polarity": "affirmed",
+      "n": 164
+    },
+    {
+      "reason": "ambiguous_end",
+      "rel_type": "METABOLIZED_BY",
+      "polarity": "negated",
+      "n": 9
+    },
+    {
+      "reason": "ambiguous_end",
+      "rel_type": "OUTCOME_OF",
+      "polarity": "affirmed",
+      "n": 568
+    },
+    {
+      "reason": "ambiguous_end",
+      "rel_type": "OUTCOME_OF",
+      "polarity": "negated",
+      "n": 5
+    },
+    {
+      "reason": "combination_label",
+      "rel_type": "CAUSES",
+      "polarity": "affirmed",
+      "n": 700
+    },
+    {
+      "reason": "combination_label",
+      "rel_type": "CAUSES",
+      "polarity": "negated",
+      "n": 25
+    },
+    {
+      "reason": "combination_label",
+      "rel_type": "CONTRAINDICATED_IN",
+      "polarity": "affirmed",
+      "n": 60
+    },
+    {
+      "reason": "combination_label",
+      "rel_type": "INDUCES",
+      "polarity": "affirmed",
+      "n": 5
+    },
+    {
+      "reason": "combination_label",
+      "rel_type": "INHIBITS",
+      "polarity": "affirmed",
+      "n": 31
+    },
+    {
+      "reason": "combination_label",
+      "rel_type": "INTERACTS_WITH",
+      "polarity": "affirmed",
+      "n": 355
+    },
+    {
+      "reason": "combination_label",
+      "rel_type": "INTERACTS_WITH",
+      "polarity": "negated",
+      "n": 14
+    },
+    {
+      "reason": "combination_label",
+      "rel_type": "METABOLIZED_BY",
+      "polarity": "affirmed",
+      "n": 19
+    },
+    {
+      "reason": "combination_label",
+      "rel_type": "OUTCOME_OF",
+      "polarity": "affirmed",
+      "n": 129
+    },
+    {
+      "reason": "no_node",
+      "rel_type": "CONTRAINDICATED_IN",
+      "polarity": "affirmed",
+      "n": 287
+    },
+    {
+      "reason": "no_node",
+      "rel_type": "INDUCES",
+      "polarity": "affirmed",
+      "n": 2
+    },
+    {
+      "reason": "no_node",
+      "rel_type": "INHIBITS",
+      "polarity": "affirmed",
+      "n": 14
+    },
+    {
+      "reason": "no_node",
+      "rel_type": "INTERACTS_WITH",
+      "polarity": "affirmed",
+      "n": 1354
+    },
+    {
+      "reason": "no_node",
+      "rel_type": "INTERACTS_WITH",
+      "polarity": "negated",
+      "n": 89
+    },
+    {
+      "reason": "no_node",
+      "rel_type": "METABOLIZED_BY",
+      "polarity": "affirmed",
+      "n": 1
+    },
+    {
+      "reason": "no_node",
+      "rel_type": "METABOLIZED_BY",
+      "polarity": "negated",
+      "n": 2
+    },
+    {
+      "reason": "non_drug_subject",
+      "rel_type": "INDUCES",
+      "polarity": "affirmed",
+      "n": 14
+    },
+    {
+      "reason": "non_drug_subject",
+      "rel_type": "INHIBITS",
+      "polarity": "affirmed",
+      "n": 30
+    },
+    {
+      "reason": "non_drug_subject",
+      "rel_type": "METABOLIZED_BY",
+      "polarity": "affirmed",
+      "n": 17
+    },
+    {
+      "reason": "outcome_of",
+      "rel_type": "OUTCOME_OF",
+      "polarity": "affirmed",
+      "n": 3770
+    },
+    {
+      "reason": "outcome_of",
+      "rel_type": "OUTCOME_OF",
+      "polarity": "negated",
+      "n": 55
+    }
+  ],
+  "loaded": [
+    {
+      "rel_type": "CAUSES",
+      "from": "Drug",
+      "to": "Reaction",
+      "polarity": "affirmed",
+      "n": 54398
+    },
+    {
+      "rel_type": "CAUSES",
+      "from": "Drug",
+      "to": "Reaction",
+      "polarity": "negated",
+      "n": 549
+    },
+    {
+      "rel_type": "CONTRAINDICATED_IN",
+      "from": "Drug",
+      "to": "Condition",
+      "polarity": "affirmed",
+      "n": 1607
+    },
+    {
+      "rel_type": "INDUCES",
+      "from": "Drug",
+      "to": "Target",
+      "polarity": "affirmed",
+      "n": 149
+    },
+    {
+      "rel_type": "INDUCES",
+      "from": "Drug",
+      "to": "Target",
+      "polarity": "negated",
+      "n": 17
+    },
+    {
+      "rel_type": "INHIBITS",
+      "from": "Drug",
+      "to": "Target",
+      "polarity": "affirmed",
+      "n": 376
+    },
+    {
+      "rel_type": "INHIBITS",
+      "from": "Drug",
+      "to": "Target",
+      "polarity": "negated",
+      "n": 41
+    },
+    {
+      "rel_type": "INTERACTS_WITH",
+      "from": "Drug",
+      "to": "Drug",
+      "polarity": "affirmed",
+      "n": 7116
+    },
+    {
+      "rel_type": "INTERACTS_WITH",
+      "from": "Drug",
+      "to": "Drug",
+      "polarity": "negated",
+      "n": 553
+    },
+    {
+      "rel_type": "INTERACTS_WITH",
+      "from": "Drug",
+      "to": "DrugClass",
+      "polarity": "affirmed",
+      "n": 2330
+    },
+    {
+      "rel_type": "INTERACTS_WITH",
+      "from": "Drug",
+      "to": "DrugClass",
+      "polarity": "negated",
+      "n": 76
+    },
+    {
+      "rel_type": "METABOLIZED_BY",
+      "from": "Drug",
+      "to": "Target",
+      "polarity": "affirmed",
+      "n": 367
+    },
+    {
+      "rel_type": "METABOLIZED_BY",
+      "from": "Drug",
+      "to": "Target",
+      "polarity": "negated",
+      "n": 28
+    }
+  ],
+  "loaded_total": 67607,
+  "interactions_with_outcomes": 1438,
+  "labels": 960,
+  "loader_version": "0b2f35c"
+}
