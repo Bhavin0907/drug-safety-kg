@@ -1,0 +1,117 @@
+# Phase 2 step 2.5: ConText-style trigger lists (Harkema et al. 2009) for FDA label sentences.
+# Used by src/extract/context.py. Rules come from annotation guidelines §6. Any change made after
+# looking at gold annotations is made on the calibration half only and recorded in the changelog.
+#
+# Patterns are Python regular expressions, matched case-insensitively on word boundaries.
+# direction: forward (mentions after the trigger), backward (mentions before it) or both, always
+# within the trigger's clause (the sentence cut at the terminators below).
+
+version: 2
+changelog:
+  - "v1 (2026-12-29): initial lists written from guidelines §6, before scoring on the gold set."
+  - "v2 (2026-12-29, from the calibration half only): 'can be life-threatening/fatal/serious' describes severity, not occurrence
+     (certainty pseudo-trigger); 'follow/observe patients for signs of' is possible (guidelines §5.2 monitor ruling);
+     a bare 'monitor' no longer makes a statement possible, only 'monitor ... for signs/symptoms of'."
+
+# Clause terminators: a trigger's scope stops here (ConText "termination terms").
+terminators: ['\bbut\b', '\bhowever\b', '\balthough\b', '\bthough\b', '\bexcept\b', '\bwhereas\b',
+              '\bunless\b', ';', '\bwhile\b']
+
+# Pseudo-triggers: phrases that contain a negation word but do not deny the relation (guidelines
+# §6.1: "not" in advice is not negation). They are masked before negation triggers are matched.
+# A pseudo-trigger can still set certainty or significance (below).
+pseudo:
+  - 'not (?:be )?recommended'
+  - '(?:should|must|do|does|did|need|may|can|could) not (?:be )?(?:used|administered|given|taken|co-?administered|combined|initiated|started|exceed|use|administer|give|take|coadminister|combine|initiate|start|prescribe|prescribed|restart|resume|discontinue)'
+  - 'should not\b'
+  - 'must not\b'
+  - 'no (?:dose|dosage|dosing) (?:adjustment|modification|change)s?'
+  - 'not (?:necessary|required|needed)'
+  - 'not (?:been )?(?:studied|established|evaluated|investigated|assessed|examined|tested|known|determined|characterized|characterised)'
+  - 'not (?:only|limited to|exceed)'
+  - '(?:if|whether) or not'
+  - '\bif not\b'
+  - 'no more than'
+  - 'no longer'
+  - 'cannot be (?:ruled out|excluded)'
+  - 'not (?:clinically )?(?:significant|relevant|meaningful|important)'
+
+# Negation triggers: the sentence denies that the relation holds (guidelines §6.1).
+negation:
+  both:
+    - 'did not (?:alter|affect|change|increase|decrease|reduce|influence|modify|result in|cause|produce|prolong|potentiate|inhibit|induce|show)'
+    - 'does not (?:alter|affect|change|increase|decrease|reduce|influence|modify|result in|cause|produce|prolong|potentiate|inhibit|induce|appear to)'
+    - 'do not (?:alter|affect|change|increase|decrease|reduce|influence|modify|appear to)'
+    - '(?:was|were|has|have) not (?:been )?(?:altered|affected|changed|increased|decreased|reduced|influenced|modified|observed|seen|found|reported|detected|associated)'
+    - '(?:had|has|have|showed|demonstrated|produced) no (?:\w+ ){0,3}(?:effect|influence|impact|change|interaction|alteration)s?'
+  forward:
+    - '\bno (?:\w+ ){0,3}(?:interactions?|effects?|influence|impact|changes?|alterations?|evidence|cases?|reports?|increase|decrease|differences?)\b'
+    - '\bwithout (?:any )?(?:\w+ ){0,2}(?:effect|change|alteration|increase|interaction)s?'
+    - '\bneither\b'
+    - '\bnor\b'
+  backward:
+    - '(?:similar|comparable|equal|not different) (?:to|from|with) (?:that (?:seen |observed |reported )?(?:with|in|for) )?placebo'
+    - 'not (?:observed|seen|affected|altered|changed)'
+    - 'unchanged'
+
+# Certainty (guidelines §6.2). unknown outranks possible; the default is definite.
+certainty:
+  unknown:
+    - 'not (?:been )?(?:studied|established|evaluated|investigated|assessed|examined|tested|known|determined|characterized|characterised)'
+    - '\bunknown\b'
+    - 'cannot be (?:ruled out|excluded)'
+    - '(?:data|information|experience) (?:are|is) (?:insufficient|limited|lacking|not available)'
+    - 'insufficient (?:data|information|evidence)'
+  possible:
+    - '\bmay\b'
+    - '\bmight\b'
+    - '\bcan\b'
+    - '\bcould\b'
+    - '\bpotential(?:ly)?\b'
+    - '\brisk(?:s)? of\b'
+    - '\bpossib(?:le|ly|ility)\b'
+    - '\bif\b'
+    - '\bsuspected\b'
+    - '\blikely\b'
+    - '\bmonitor(?:ing|ed)? (?:\w+ ){0,3}for (?:the )?(?:signs?|symptoms?|development|evidence|emergence|occurrence)'
+    - '\b(?:follow|observe|watch) (?:\w+ ){0,2}(?:closely )?for (?:the )?(?:signs?|symptoms?|development|evidence|emergence)'
+
+# Certainty pseudo-triggers: phrases with a 'possible' word that do not hedge whether the relation holds.
+certainty_pseudo:
+  - '\b(?:can|may|could) be (?:life-threatening|fatal|serious|severe|lethal|irreversible|permanent)'
+
+# Significance, INTERACTS_WITH only (guidelines §6.3); sentence level. not_significant outranks significant.
+significance:
+  not_significant:
+    - 'no (?:dose|dosage|dosing) (?:adjustment|modification|change)s?'
+    - 'not (?:clinically )?(?:significant|relevant|meaningful|important)'
+    - 'no clinically (?:significant|relevant|meaningful|important)'
+    - 'not (?:necessary|required|needed)'
+    - '(?:can|may) be (?:co-?administered|used|given|taken) (?:concomitantly |together )?without'
+  significant:
+    - '\bavoid'
+    - 'contraindicated'
+    - '(?:reduce|adjust|decrease|lower|increase|modify) (?:the )?(?:\w+ )?(?:dose|dosage)'
+    - '(?:dose|dosage) (?:reduction|adjustment|modification)'
+    - '\bmonitor'
+    - 'not (?:be )?recommended'
+    - '(?:should|must|do) not'
+    - '\bcaution'
+    - 'increase(?:s|d)? (?:the )?risk'
+    - 'clinically (?:significant|relevant|meaningful|important)'
+
+# Population scope (guidelines §6.4): a CONDITION preceded in its clause by one of these, within
+# max_gap_tokens, scopes the relation instead of being its object (except in contraindications,
+# where "patients with X" names the contraindicated condition itself).
+population:
+  max_gap_tokens: 8
+  cues: ['\bpatients? (?:with|who have|who has|having)\b', '\b(?:subjects|those|individuals|women|men|children|adults) (?:with|who have)\b',
+         '\bhistory of\b', '\bin the setting of\b', '\bpresence of\b']
+
+# Adverse-reaction context from the subsection heading.
+ar_context:
+  postmarketing: ['post-?marketing', 'spontaneous', 'post-?approval']
+  clinical_trials: ['clinical (?:trials?|studies|study|experience)', 'controlled (?:trials?|studies)', 'premarketing']
+
+# Placebo: a sentence that mentions placebo gets placebo = true on its mentions.
+placebo: ['\bplacebo']
