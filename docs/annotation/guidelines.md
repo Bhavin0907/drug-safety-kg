@@ -222,6 +222,8 @@ After mentions and relations are complete, assign each mention an identifier. Dr
 
 **Where to enter identifiers (2026-12-28).** Use the normalisation sheet, not Label Studio's *norm_id* field: run `python -m src.extract.norm_sheet export`, fill in the *norm_id* column (and *norm_note* for NONE) of `data/processed/annotation/norm_sheet.csv`, save it as CSV UTF-8, and run `python -m src.extract.norm_sheet import`. The import checks every row and then writes the identifiers into the annotations. A shared-words span (§4.7) takes one identifier per concept, separated by "; " (ruling 2026-12-28), e.g. `dc_target:<id of the sodium channel>; dc_target:<id of the calcium channel>` for "sodium and calcium channel". A string that occurs more than once needs to be looked up only once: fill its first row and run `python -m src.extract.norm_sheet fill`, which copies the identifier to the empty repeats.
 
+**Who assigned the identifiers in the 50 shared sentences (2026-12-29).** For G001–G050 the identifiers were not entered by an annotator. A language model chose them with the lookup tool, following the rules of this section, and they were imported without human verification (`src/extract/norm_prefill.py`; build log, Phase 2). If annotation continues beyond G050, the rules below still apply as written.
+
 If nothing fits, write **NONE**. Do not pick the nearest term when it means something different. "Elevated liver enzymes" may match a term exactly, but if the closest available term is narrower (only one enzyme), write NONE and note the closest candidate. Unmappable mentions are expected and are part of what the gold set measures.
 
 ## 8. Phase 6 question seed (per sentence)

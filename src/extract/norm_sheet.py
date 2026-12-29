@@ -9,8 +9,9 @@ so that the Label Studio export remains the single gold record.
       data/processed/annotation/norm_sheet.csv: one row per mention (the [LABEL DRUG]
       markers excluded), sorted by type and mention text so that repeated strings sit
       together. Columns to fill: norm_id, and norm_note (required when norm_id is NONE: the
-      closest candidate). No identifier is pre-filled: the pipeline's normalisation is scored
-      against these, so they must come from the annotator's own lookups (guidelines 1).
+      closest candidate). export fills no identifier. For the 50-sentence gold set the
+      identifiers were then assigned by an LLM, without human verification
+      (src/extract/norm_prefill.py, 2026-12-29; see phase-2.md).
       Identifiers already in the annotations are shown. Refuses to overwrite an existing
       sheet unless --force.
 
