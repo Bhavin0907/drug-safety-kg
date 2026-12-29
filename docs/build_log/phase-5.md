@@ -307,7 +307,59 @@ Two caveats apply to the 46. They are an upper bound on genuine disagreement, be
 
 The figures before the re-link therefore understated agreement between the channels. In total, 41 of the 96 `graph_only` claims come from Phase 2 processing, not from the label text: 6 were recovered by re-normalisation, and 35 are detection misses that re-normalising existing mentions cannot reach. A further 8 come from label coverage. Close to half (46) look like genuine channel disagreement, which the hybrid exists to exploit. The defect did not raise an error and did not show in any aggregate figure. It was found only because each `graph_only` claim was traced back to whether its drug had label passages at all. When it did, the zero S_vector had to come from the pipeline or from the text, not from coverage.
 
-**Open item.** The 35 detection misses would be recovered by better mention detection in Phase 2, such as dictionary entries or patterns for *QTc prolongation* and *INR*. Recovering them by whole-text linking is not an option, for the precision reason above. They remain a known understatement of S_vector, which errs on the safe side because it can only lower S.
+**The 46 disagreements are a result, not a defect.** A fact held in DrugCentral, SIDER or FAERS that current US label text does not state is the multi-source argument made concrete. A retriever that read only the label would not have the fact; one that read only the graph would have it without the regulatory text. The hybrid reports it as `graph_only`, with its provenance, rather than dropping it for lack of corroboration. The figure of 46 is an upper bound, since the whole-text diagnostic can miss a phrasing.
+
+**Open item: the 35 detection misses.** Better Phase 2 mention detection would recover them, for example dictionary entries or patterns for *QTc prolongation* and *INR*. Such entries were deliberately not added at this stage. The misses were found through the 34 development questions, and adding entries for exactly those phrasings would fit the pipeline to invented questions, inflating every later figure measured on similar questions. Detection is changed only through Phase 2's own evaluation on DDIExtraction 2013, or from misses observed on the Phase 6 development split and then checked on its held-out part. Whole-text linking cannot recover them either, for the precision reason above. Until then they remain a known understatement of S_vector, which errs on the safe side because it can only lower S.
+
+### Step 5.7: The context package
+
+**What it is.** The output of Work 1 is one JSON context package per question. It is built deterministically from the hybrid retriever, with no language model involved, and it is what Work 2 receives. It holds five parts:
+- **Stamp:** the versions of every configuration (`retrieval-2026-12-29`, `provisional-2026-12-28.4`, `paths-2026-12-28.2`, `scoring-2026-12-28`), the MedCPT encoder revisions, the corpus checksum, the passage-link set, the git commit, and whether the working tree differed from that commit.
+- **Question analysis:** the linked entities with their method and score, suppressed spans and unlinked phrases, the intent distribution, ĥ, the h_g of the top claim, E (with E_max and E_f), and α with each of its terms.
+- **Ranked claims,** up to 15, ranked by p(f | q) · S, each with:
+  - S_graph, S_vector, S, its rank and its status;
+  - its evidence groups, each with a representative path whose every edge carries the full Phase 4 provenance (`edge_id`, `source`, `source_version`, `source_date`, `source_ref`, `evidence_class`, `extraction_method`, `w_source`, `evidence_strength` and its rule, `recency`, flag and absence factors with their rules and references, `confidence`, `confidence_params`);
+  - path confidence, the per-source noisy-OR, cap and contribution, and the collapsed duplicate paths;
+  - its supporting passages, with label set ID, SPL ID, version, effective date, section, character span, dense similarity, S_vector and BM25 score;
+  - conflict markers and caveats.
+- **Uncited passages:** the best passages of the question's pool that no claim cites.
+- **Subgraph:** the de-duplicated nodes and edges of the evidence shown, for visualisation.
+
+A fixed-template text rendering accompanies the JSON. It has three separate sections: graph facts, with their sources and confidence; text-only claims, marked as not verified; and other label passages, retrieved by similarity alone. A reader, or a prompt, therefore never mistakes a passage for a graph fact. The size limits are configuration (`context`); they cut what is shown but never change a score or a rank. For example, every evidence group of a claim is scanned for conflicts even when only five are shown.
+
+**Conflict markers are surfaced, never resolved.** Three disagreements between sources are marked:
+- **`absence_evidence`:** FAERS shows no disproportionality, or an informative exact zero, for a pair that another source asserts. This is the Phase 4 absence rule; the edge's reduced weight is shown with it.
+- **`risk_level_disagreement`:** the DrugCentral interaction rows behind one claim give different risk levels. For example, *sertraline* with *MAO inhibitors* rests on rows marked Contraindicated (1), Critical (4) and Significant (1), mostly through class-level rows.
+- **`indicated_and_contraindicated`:** the drug is also `INDICATED_FOR` the condition it is contraindicated in.
+
+The last marker shows how a marker can expose a source artefact as well as a real tension. Graph-wide, 372 drug–condition pairs are both indicated and contraindicated. 366 of these rest on a SIDER indication: 279 from SIDER's `text_mention` method alone, 80 from `NLP_indication` alone and 7 from both. Only 6 rest on a DrugCentral approved indication. SIDER's `text_mention` records a condition that is mentioned with the drug in label text. So *lisinopril* is "indicated" for *pregnancy* because its label names pregnancy, as a contraindication. The marker carries the SIDER method, so a reader can weigh it; the package does not decide.
+
+Caveats are kept apart from conflicts, because they are not disagreements between sources:
+- a Phase 4 flag on an edge;
+- a near-match object;
+- for a `text_only` claim, the note that its passages co-mention subject and object through identifier links without the statement having been verified.
+
+**Checks over the 34 development questions:**
+- Every package was built twice and was identical byte for byte, apart from timing and stamp.
+- Every edge shown has all required provenance fields.
+- Every passage's text equals the corpus passage, so text is never rewritten.
+- Claims are in rank order.
+- The subgraph equals the union of the evidence shown.
+- No `text_only` claim is rendered as a graph fact.
+
+Packages range from 9.6 to 146 KB of JSON (median 24 KB), and the text renderings from 1,088 to 14,161 characters (median 3,470). The markers raised are:
+
+| Marker | Count |
+|---|---|
+| `text_only` caveats | 40 |
+| `risk_level_disagreement` | 16 |
+| `near_match` caveats | 10 |
+| `indicated_and_contraindicated` | 3 |
+| `absence_evidence` | 2 |
+
+No flagged edge reaches a shown claim on these questions. Worked examples (JSON and text) for four questions are written to `data/processed/retrieval/context_examples/`; any of them can serve as a figure.
+
+**Observed limitation: co-mention in tables.** A supporting passage must mention both the subject and the object; it need not come from either drug's label. For *Does fluconazole increase warfarin levels?*, the best supporting passage comes from **rifampin's** label: an interaction table that names warfarin and fluconazole in separate rows. The citation in the package shows that it is another drug's label, so the reader is not misled. But co-mention in a table is weak support, and it raises S_vector. Restricting support to the claim's own drugs' labels, or down-weighting table passages (`in_table` is recorded), is a candidate change that should be measured in Phase 6 rather than tuned here.
 
 | Step | Script | Purpose |
 |---|---|---|
@@ -318,3 +370,4 @@ The figures before the re-link therefore understated agreement between the chann
 | 5.5 | `src/retrieval/graph_retriever.py` | Candidate claims per family and question shape, scored by the Phase 4 propagation, with evidence paths, provenance, h_g and E |
 | 5.6 | `src/retrieval/vector_retriever.py`, `src/retrieval/hybrid.py` | S_vector from supporting passages on a background CDF; text-proposed claims; α(q) with hard constraints; fusion and p(f\|q)·S ranking; fixed-weight baseline |
 | 5.6 | `src/retrieval/relink.py` | Phase 2 mention spans re-linked by the step 5.3 cascade; before/after comparison; diagnosis of remaining graph_only claims |
+| 5.7 | `src/retrieval/context.py` | Context package: stamp, analysis, ranked claims with full edge provenance and supporting passages, conflict markers and caveats, subgraph, three-section text rendering |

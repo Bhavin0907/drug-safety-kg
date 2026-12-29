@@ -284,9 +284,25 @@ vector:
   pool_top_n: 50               # passages of the question's entity pool that may propose text-only claims
   text_only_top_k: 20          # text-only claims kept per family (highest S_vector first)
   passages_per_claim: 3        # supporting passages recorded per claim
-  context_passages: 10         # best passages of the pool returned as context, claim or not
+  context_passages: 30         # best passages of the pool returned as context, claim or not (step 5.7 keeps up to
+                               # context.context_passages of those not cited by a claim)
   object_label:                # node label of a claim's object, per family (text-only proposals)
     adverse_reaction: [Reaction]
     contraindication: [Condition]
     interaction: [Drug, DrugClass]
     mechanism: [Target, DrugClass]
+
+# Step 5.7: context package (src/retrieval/context.py). One deterministic JSON package per question, plus
+# a fixed-template text rendering; no LLM. Size limits only: nothing here changes a score or a rank.
+context:
+  top_k_claims: 15             # ranked claims in the package (by p(family|q) * S)
+  groups_per_claim: 5          # evidence groups shown per claim (all groups are scanned for conflicts)
+  collapsed_per_group: 5       # signatures of collapsed duplicate paths listed per group
+  context_passages: 10         # best passages of the pool, attached to no claim
+  render_claims: 10            # claims in the text rendering
+  render_passages_per_claim: 2
+  render_context_passages: 5
+  passage_chars: 400           # passage text in the rendering is cut at this length (JSON keeps it whole)
+  provenance_fields: [edge_id, source, source_version, source_date, source_ref, evidence_class,
+                      extraction_method, w_source, evidence_strength, evidence_rule, recency, flag_factor,
+                      flag_rule, absence_factor, absence_rule, absence_ref, confidence, confidence_params]

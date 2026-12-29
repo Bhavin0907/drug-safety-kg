@@ -136,6 +136,7 @@ class HybridResult:
     links: list[dict]
     seconds: float
     config_version: str
+    analysis: dict = field(default_factory=dict)   # E_max, E_by_family, h_g_top, linking leftovers, pool
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -185,7 +186,14 @@ class Hybrid:
         ctx = [{**asdict(s), **self._passage(s.pidx)} for s in vr.context]
         return HybridResult(query, al, terms, fixed, est.probs, est.hops, gr.E, out, ctx,
                             gr.status + vr.status + [f"drugs_without_label:{d}" for d in lq.drugs_without_label],
-                            [asdict(l) for l in lq.links], round(time.time() - t0, 2), self.cfg["version"])
+                            [asdict(l) for l in lq.links], round(time.time() - t0, 2), self.cfg["version"],
+                            {"E_max": gr.E_max, "E_by_family": gr.E_by_family, "h_g_top": gr.h_g_top,
+                             "families": gr.families, "case_relaxed": lq.case_relaxed, "suppressed": lq.suppressed,
+                             "unlinked_phrases": lq.unlinked_phrases,
+                             "dropped_nonhuman_targets": lq.dropped_nonhuman_targets,
+                             "drugs_not_in_graph": lq.drugs_not_in_graph,
+                             "drugs_without_label": lq.drugs_without_label,
+                             "vector_pool": vr.pool, "vector_pool_size": vr.pool_size, "links": self.vector.links_kind})
 
     def _passage(self, pidx: int) -> dict:
         p = self.vector.passages.iloc[pidx]
