@@ -258,15 +258,56 @@ A setting that breaks any of them is refused when it is loaded, not reported wit
   - 0.55 for mechanism questions;
   - 0.74 for direct interactions;
   - 0.81 for *Does sertraline interact with MAO inhibitors?*, with ĥ = 2.
-- The fused lists hold 154 `graph_and_text`, 96 `graph_only` and 118 `text_only` claims.
+- With the step 5.1 passage links, the fused lists hold 154 `graph_and_text`, 96 `graph_only` and 118 `text_only` claims (re-linked figures below).
 
 The `text_only` claims are where the deliberately absent label evidence enters. *Can patients with asthma take propranolol?* has E = 0 and α = 0.44, and its two claims, propranolol with asthma as a contraindication and as an adverse reaction, both rest on the label text. *Is metformin contraindicated in renal impairment?* ranks the label's *Renal failure syndrome* contraindication (S_vector = 0.998) first, above the graph's near-match.
 
-**Limitation: S_vector = 0 is mostly a passage-normalisation gap.** 88 of the 96 `graph_only` claims belong to a subject drug that does have label passages, so the zero does not come from missing labels. Two cases show the cause:
+**Why S_vector was 0 for graph-held claims.** With the step 5.1 links, 88 of the 96 `graph_only` claims belong to a subject drug that does have passages. A zero S_vector is therefore not explained by missing labels. Two cases show what happened:
 - Vandetanib's label says "QT prolongation" in five passages, but the step 5.1 links map that phrase to *long QT syndrome* and to a Condition, never to the preferred term *Electrocardiogram QT prolonged* on which the graph claim sits.
 - Warfarin's label mentions INR in 19 passages, and none is linked to an INR term.
 
-The query-side linker of step 5.3 resolves both phrases, but the passage links come from the Phase 2 mention normalisation, which is weaker. S_vector for graph-held claims therefore understates the label support. The understatement is conservative, since it can only lower S, but it reduces how often the two channels corroborate each other. Re-linking passage mentions with the step 5.3 cascade is recorded as an open item; the rate is reported in step 5.8's coverage measures.
+The cause was first attributed to Phase 2 mention normalisation. Tracing it further (below) showed that mention *detection* accounts for more of it than normalisation.
+
+### Step 5.6, continued: re-linking passage mentions
+
+**Method.** The Phase 2 mention spans of every passage were re-linked with the step 5.3 cascade. These are the dictionary- and NER-detected spans, including the NER spans that Phase 2 left unmapped. Only normalisation changes; mention detection stays Phase 2's, which was scored on DDIExtraction 2013. Three rules from Phase 2 and step 5.1 carry over:
+- Suppressed and cross-reference mentions are dropped.
+- Brand-name case relaxation is off, because label text is edited and case carries information.
+- A reading that a Phase 2 false-positive rule removed from a span in context is never restored by re-linking the span on its own. This blocked 2 such readings. It is the pregnancy regression of step 5.5, guarded here by construction.
+
+**Rejected alternative.** Running the cascade over whole passage texts was tried on a seeded 1,000-passage sample and rejected. Its leftover-phrase SapBERT stage, tuned on short questions, links generic label vocabulary: *treatment* → therapeutic procedure, *age* → elderly, *dose* → extra dose administered. Links like these would be counted as corroboration between the channels when there is none.
+
+**Result.** The re-link covers 314,971 mention spans (19,711 distinct strings) and yields 477,160 links: 385,941 by dictionary, 77,830 by SapBERT and 13,389 by variant. Compared with step 5.1 at the level of (passage, node) pairs:
+- 342,247 pairs are kept;
+- 82,594 are gained: 71,343 through SapBERT links, 11,122 through variants and 129 through the dictionary;
+- 2,053 are lost.
+
+Every link records its method and score, so a SapBERT reading can always be told apart from a dictionary match. The vector channel now uses these links (`vector.links: relinked`); the step 5.1 links remain selectable for comparison.
+
+**Effect on the development questions.**
+
+| | Step 5.1 links | Re-linked |
+|---|---|---|
+| `graph_and_text` / `graph_only` / `text_only` claims | 154 / 96 / 118 | 176 / 89 / 110 |
+| Graph-held claims with text support | 61.6% | 66.4% |
+| Text-supported claims the graph holds | 56.6% | 61.5% |
+
+Only 6 of the 96 `graph_only` claims became `graph_and_text`. All 6 rest on a SapBERT link, and none on dictionary or variant links alone. The graph channel's own claims are identical in both runs. The six claims that appear only in the first run are text-proposed pairs that the new links no longer propose.
+
+**Where the remaining gap comes from.** For each of the 89 remaining `graph_only` claims, the subject's passages were linked as whole text by the full cascade. This was a diagnostic only, since whole-text links were rejected as support. The claims fall into four groups:
+
+| Cause | Claims |
+|---|---|
+| Subject has no passages (label coverage, Phase 1) | 8 |
+| Object reached in the text by dictionary or variant: a Phase 2 detection miss (*increased INR*, *elevated blood pressure*, *prolonged QT intervals*) | 7 |
+| Object reached only through SapBERT: a likely detection miss (*QT prolongation* → *Electrocardiogram QT prolonged*, 0.94, in seven labels) | 28 |
+| Object not reached at all: the label does not state the fact in linkable form | 46 |
+
+Two caveats apply to the 46. They are an upper bound on genuine disagreement, because whole-text linking can also miss a phrasing. And all 6 interaction claims and 26 of the 44 contraindication claims are in this group, which fits facts held only by DrugCentral, SIDER or FAERS.
+
+The figures before the re-link therefore understated agreement between the channels. In total, 41 of the 96 `graph_only` claims come from Phase 2 processing, not from the label text: 6 were recovered by re-normalisation, and 35 are detection misses that re-normalising existing mentions cannot reach. A further 8 come from label coverage. Close to half (46) look like genuine channel disagreement, which the hybrid exists to exploit. The defect did not raise an error and did not show in any aggregate figure. It was found only because each `graph_only` claim was traced back to whether its drug had label passages at all. When it did, the zero S_vector had to come from the pipeline or from the text, not from coverage.
+
+**Open item.** The 35 detection misses would be recovered by better mention detection in Phase 2, such as dictionary entries or patterns for *QTc prolongation* and *INR*. Recovering them by whole-text linking is not an option, for the precision reason above. They remain a known understatement of S_vector, which errs on the safe side because it can only lower S.
 
 | Step | Script | Purpose |
 |---|---|---|
@@ -276,3 +317,4 @@ The query-side linker of step 5.3 resolves both phrases, but the passage links c
 | 5.4 | `src/retrieval/intent.py` | Intent distribution (cue and entity-type votes, two-drug rule) and hop estimate in edges |
 | 5.5 | `src/retrieval/graph_retriever.py` | Candidate claims per family and question shape, scored by the Phase 4 propagation, with evidence paths, provenance, h_g and E |
 | 5.6 | `src/retrieval/vector_retriever.py`, `src/retrieval/hybrid.py` | S_vector from supporting passages on a background CDF; text-proposed claims; α(q) with hard constraints; fusion and p(f\|q)·S ranking; fixed-weight baseline |
+| 5.6 | `src/retrieval/relink.py` | Phase 2 mention spans re-linked by the step 5.3 cascade; before/after comparison; diagnosis of remaining graph_only claims |

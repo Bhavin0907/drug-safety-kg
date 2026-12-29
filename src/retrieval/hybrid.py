@@ -21,7 +21,7 @@ ranked by p(family|q) * S(d|q).
 
 CLI:  python -m src.retrieval.hybrid "Does fluconazole increase warfarin levels?"
       python -m src.retrieval.hybrid --check   (dev questions; invariants; logs/retrieval_hybrid.log,
-                                                data/processed/retrieval/hybrid_check.json)
+                                                data/processed/retrieval/hybrid_check_<links>.json)
 """
 from __future__ import annotations
 
@@ -241,6 +241,11 @@ def check(h: Hybrid, cfg: dict) -> dict:
                 st["graph_only_subject_has_passages"] = st.get("graph_only_subject_has_passages", 0) + 1
         res.append({"id": q["id"], "text": q["text"], "alpha": round(r.alpha, 3), "E": round(r.E, 3), "h_hat": r.h_hat,
                     "n_claims": len(r.claims), "status_counts": st, "status": r.status, "seconds": r.seconds,
+                    "claims": [{"family": c.family, "subject": c.subject["keys"], "object": c.object["keys"],
+                                "subject_label": c.subject["label"], "object_label": c.object["label"],
+                                "status": c.status, "match": c.match, "s_graph": round(c.s_graph, 4),
+                                "s_vector": round(c.s_vector, 4), "support": [x["pidx"] for x in c.support]}
+                               for c in r.claims],
                     "top": [(c.family, c.status, c.match, c.subject["names"][:1] or c.subject["keys"][:1],
                              c.object["names"][:1] or c.object["keys"][:1], round(c.s_graph, 3), round(c.s_vector, 3),
                              round(c.s_fused, 3)) for c in r.claims[:5]]})
@@ -256,11 +261,11 @@ def check(h: Hybrid, cfg: dict) -> dict:
     for x in res:
         for k, v in x["status_counts"].items():
             tot[k] = tot.get(k, 0) + v
-    summary = {"config_version": cfg["version"], "constraints_refused": refused, "alpha_increasing_in_E": mono_E,
+    summary = {"config_version": cfg["version"], "links": cfg["vector"]["links"], "constraints_refused": refused, "alpha_increasing_in_E": mono_E,
                "alpha_increasing_in_h_hat": mono_h, "worked_values": worked, "queries": len(res),
                "claims_by_status": tot, "alpha_range": [min(x["alpha"] for x in res), max(x["alpha"] for x in res)],
                "results": res}
-    with open(RETRIEVAL / "hybrid_check.json", "w", encoding="utf-8") as f:
+    with open(RETRIEVAL / f"hybrid_check_{cfg['vector']['links']}.json", "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, default=str)
     log.info("claims by status over the development questions: %s; alpha range %s", tot, summary["alpha_range"])
     return summary
@@ -271,9 +276,12 @@ def main() -> None:
     ap.add_argument("query", nargs="?")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--fixed", action="store_true", help="fixed-weight baseline instead of alpha(q)")
+    ap.add_argument("--links", choices=["phase2", "relinked"], help="override config vector.links")
     a = ap.parse_args()
     start_logging(log)
     cfg = load_config()
+    if a.links:
+        cfg["vector"]["links"] = a.links
     h = Hybrid(cfg)
     try:
         if a.check:

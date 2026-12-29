@@ -184,6 +184,19 @@ class Linker:
         log.info("  SapBERT %s @ %s: embedding vocabulary of %d keys", SAPBERT, SAPBERT_REV[:12], len(allkeys))
         return self._emb
 
+    # ---- phrase vectors: one at a time for questions; batched by src/retrieval/relink.py for passages ----
+    phrase_vectors: dict | None = None     # text -> vector, filled in batch (held in memory only)
+    record: set | None = None              # when set, phrases are collected and not embedded
+
+    def _qvec(self, text: str):
+        if self.record is not None:
+            self.record.add(text)
+            return None
+        if self.phrase_vectors is not None and text in self.phrase_vectors:
+            return self.phrase_vectors[text]
+        model = self._embedding()[0]
+        return model.encode([text], normalize_embeddings=True, convert_to_numpy=True)[0]
+
     # ---- helpers ----
     def _links_for(self, start, end, text, key, method, score, rule=None, cands=(), types=None) -> list[Link]:
         out = []
@@ -201,7 +214,9 @@ class Linker:
         they reach the threshold; with `only`, just the best key of each type in `only`."""
         emb = self.lc["embedding"]
         model, keys, V, key_types = self._embedding()
-        q = model.encode([text], normalize_embeddings=True, convert_to_numpy=True)[0]
+        q = self._qvec(text)
+        if q is None:                                     # recording pass of the passage re-link
+            return []
         sims = V @ q
         order = np.argsort(-sims, kind="stable")
         cands = [(keys[i], round(float(sims[i]), 4)) for i in order[:emb["top_k"]]]

@@ -85,7 +85,9 @@ class VectorRetriever:
         with open(META, encoding="utf-8") as f:
             self.meta = json.load(f)
         self.passages = pd.read_parquet(PASSAGES, columns=PASSAGE_COLS)
-        L = pd.read_parquet(LINKS, columns=["passage_id", "link_kind", "node_label", "node_key", "in_graph"])
+        self.links_kind = self.vc["links"]
+        path = {"phase2": LINKS, "relinked": RETRIEVAL / "passage_links_relinked.parquet"}[self.links_kind]
+        L = pd.read_parquet(path, columns=["passage_id", "link_kind", "node_label", "node_key", "in_graph"])
         L = L[L.in_graph]
         L["pidx"] = L.passage_id.map(dict(zip(self.passages.passage_id, self.passages.pidx)))
         self.by_node = {k: np.unique(g.pidx.to_numpy()) for k, g in L.groupby(["node_label", "node_key"])}
@@ -102,8 +104,8 @@ class VectorRetriever:
             if bg["corpus_sha256"] != self.meta["corpus_sha256"]:
                 raise RuntimeError("vector background was calibrated on another corpus; re-run --calibrate")
             self.cdf = np.array(bg["quantile_values"])
-        log.info("vector retriever ready: %d passages, %d linked nodes, background %s", len(self.passages),
-                 len(self.by_node), "loaded" if self.cdf is not None else "MISSING")
+        log.info("vector retriever ready: %d passages, %d linked nodes (%s links), background %s", len(self.passages),
+                 len(self.by_node), self.links_kind, "loaded" if self.cdf is not None else "MISSING")
 
     # ---- scale ----
     def s_vector(self, sim):
