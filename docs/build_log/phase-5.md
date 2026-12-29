@@ -1,12 +1,26 @@
-# Phase 5: Query-Adaptive Hybrid Retrieval (in progress)
+# Phase 5: Query-Adaptive Hybrid Retrieval (complete)
 
-This entry is written while Phase 5 is under way. Design decisions are recorded as they are made; statistics and results are added as each step runs.
+Phase 5 was completed on 2026-12-29 with retrieval configuration `retrieval-2026-12-29` (passage links `relinked`), on the Phase 4 graph and scores (`provisional-2026-12-28.4`, `paths-2026-12-28.2`, `scoring-2026-12-28`). Every figure below comes from a script listed in the steps table, run at the commit recorded in its output.
 
 Phase 5 builds the retriever that turns a drug safety question into verified retrieval context: graph claims scored by the uncertainty propagation of Phase 4, and passages of FDA label text, fused by a query-adaptive weight (Novelty 3),
 
   S(d|q) = α(q) · S<sub>graph</sub>(d) + (1 − α(q)) · S<sub>vector</sub>(d),
 
 where α depends on the intent of the query, its estimated hop count (in edges) and the strength of the graph evidence found for it. A fixed-weight hybrid is a baseline, not the method.
+
+## Summary
+
+Phase 5 has two channels and a fusion step, which together produce one deterministic context package per question.
+- **Graph channel.** Question entities are linked to graph nodes by a cascade: dictionary, variant, fuzzy and SapBERT stages. Candidate claims are retrieved for each implied claim family, with interaction, adverse reaction, contraindication and mechanism as the four families. Each claim is scored by the Phase 4 propagation, and the re-scored values agree with the Phase 4 claim table for all 171 claims checked.
+- **Vector channel.** It retrieves FDA label passages. A passage supports a claim only when identifier links tie it to both of the claim's entities. Its MedCPT similarity is placed on a fixed background CDF, so S_vector is on the same 0–1 scale as S_graph.
+- **Fusion.** α(q) is computed from the question alone (intent, ĥ), plus the graph evidence strength E. Hard constraints on its parameters are enforced in the configuration and in the sensitivity analysis.
+- **The package.** Every edge carries its full provenance. Sources that disagree are marked, not resolved. Graph facts and unverified passages are rendered in separate sections.
+
+Four findings shape the paper:
+- **Silent pipeline failures.** A DrugCentral class-identifier mismatch and the undoing of a deliberate exclusion produced no error, only missing evidence. Both are now protected by regression checks.
+- **Disagreement between the channels is partly the pipeline and partly real.** Of 96 graph-only claims, 41 trace to Phase 2 mention processing (6 normalisation, 35 detection) and 8 to label coverage. About half (46, an upper bound) are facts held in curated sources but absent from current label text: the multi-source argument.
+- **DDIExtraction 2013 is largely lexical.** A name-match baseline beats all three retrievers, and MedCPT comes third on MRR. The benchmark does not settle the model choice.
+- **α moves the level more than the order.** It reorders claims within a question in only 4 of 34 development questions. Phase 6 must therefore test Novelty 3 with a measure in which α can act (Phase 6 requirements, below).
 
 ## Design decisions
 
@@ -25,7 +39,7 @@ Verbalised curated edges (SIDER and DrugCentral) are kept as an optional ablatio
 
 ### Embedding model: MedCPT
 
-Passages are embedded with MedCPT (Jin et al. 2023), a biomedical retriever with separate query and article encoders, trained contrastively on PubMed search logs. The article encoder takes a title and a text. The title of each passage names the drug and the label section, so that a sentence such as "Each bottle contains 10 grams" is retrievable by drug name. SapBERT, trained on entity names rather than sentences, is used only for linking. A general-purpose encoder (BGE-base) is the comparison model in the retrieval check on DDIExtraction 2013.
+Passages are embedded with MedCPT (Jin et al. 2023), a biomedical retriever with separate query and article encoders, trained contrastively on PubMed search logs. The article encoder takes a title and a text. The title of each passage names the drug and the label section, so that a sentence such as "Each bottle contains 10 grams" is retrievable by drug name. SapBERT, trained on entity names rather than sentences, is used only for linking. A general-purpose encoder (BGE-base) is the comparison model in the retrieval check on DDIExtraction 2013. On that benchmark MedCPT came third of three on MRR, behind BM25 and BGE-base (step 5.8). The benchmark is largely lexical and does not settle the choice; MedCPT remains the encoder until the in-pipeline comparison on the Phase 6 gold set, which is a Phase 6 requirement.
 
 ### Query intent and hop estimate: rule-based
 
@@ -391,11 +405,14 @@ The paired differences in MRR are MedCPT − BM25 = −0.148 [−0.178, −0.119
 - **Encoding.** The pair-input row shows that encoding each sentence as a single sequence did not handicap MedCPT: the (empty title, text) form it was trained on does worse (MRR −0.048 [−0.064, −0.033]).
 - **Lexical character.** The name-match row ranks sentences containing both drug names first. It beats every retriever (MRR 0.901), which shows that this task is predominantly lexical. In 728 of the 869 queries, every sentence that mentions both names is relevant.
 
-On such a task, exact-match BM25 does best and MedCPT, trained on PubMed search logs, does worst. MedCPT's errors are sentences about other drugs that are semantically close to the query.
+The result stands as measured:
+- The name-match baseline beats all three retrievers.
+- Of the three, BM25 is best, BGE-base second and MedCPT, the method's encoder, third on MRR, R@10 and nDCG@10.
+- The MRR gaps from MedCPT to the other two have intervals that exclude zero.
 
 The measure that bears on the method is the last column. In the vector channel, similarity never decides *whether* a passage supports a claim: identifier links do (step 5.6). Similarity only ranks passages that already mention both entities, and that is what co-mention discrimination measures. There the three retrievers are indistinguishable at 0.60–0.63, and none separates an interaction statement from a co-mention much better than chance.
 
-So the DDIExtraction result neither supports nor undermines the choice of MedCPT for S_vector. It does show that S_vector should not be read as evidence that a passage *states* the interaction, which is consistent with the `text_only` caveat of step 5.7. Comparing the three retrievers inside the pipeline, on the Phase 6 gold set, is the decisive test and is planned.
+The conclusion is that this benchmark is largely lexical and does not settle the model choice; the in-pipeline comparison of the three retrievers on the Phase 6 gold set does. The result also shows that S_vector should not be read as evidence that a passage *states* an interaction, which is consistent with the `text_only` caveat of step 5.7.
 
 #### Sensitivity of the fused ranking
 
@@ -434,7 +451,7 @@ The least stable questions are near-match questions. For *Is rofecoxib associate
 
 This follows from the form of the method. α is constant within a question, so it reorders two claims only when they mix S_graph and S_vector differently. On these questions most claims are either supported by both channels or have one channel at zero, and 14 of the 34 questions have at most one claim.
 
-α mainly sets the *level* of S, which is comparable across questions; it does not change the *order* within a question. This has a consequence for Phase 6. Per-question rank metrics (Recall@k, MRR) may show little difference between adaptive and fixed weighting even if α is well chosen. Where α can matter is in decisions that compare S across claims or questions: a score threshold for what enters the context, or the allocation of a fixed context budget between graph claims and passages. The Phase 6 evaluation should therefore include at least one such decision, or Novelty 3 will be tested only where it has little room to act. This is recorded as an open question.
+α mainly sets the *level* of S, which is comparable across questions; it does not change the *order* within a question. This has a consequence for Phase 6. Per-question rank metrics (Recall@k, MRR) may show little difference between adaptive and fixed weighting even if α is well chosen. Where α can matter is in decisions that compare S across claims or questions: a score threshold for what enters the context, or the allocation of a fixed context budget between graph claims and passages. Per-question rank metrics alone therefore do not test Novelty 3. This is carried forward as a design requirement on Phase 6 (see Phase 6 requirements), not as a suggestion.
 
 #### Coverage
 
@@ -484,3 +501,32 @@ Every development package was rebuilt in a fresh process and compared with the d
 | 5.6 | `src/retrieval/relink.py` | Phase 2 mention spans re-linked by the step 5.3 cascade; before/after comparison; diagnosis of remaining graph_only claims |
 | 5.7 | `src/retrieval/context.py` | Context package: stamp, analysis, ranked claims with full edge provenance and supporting passages, conflict markers and caveats, subgraph, three-section text rendering |
 | 5.8 | `src/retrieval/ddi_eval.py`, `src/retrieval/sensitivity.py`, `src/retrieval/coverage.py` | DDIExtraction 2013 retrieval (MedCPT, BGE-base, BM25, two diagnostic rows); sensitivity of the fused ranking with hard constraints; coverage; determinism across processes |
+
+## Figures to include
+
+1. **Architecture.** The two channels, from question linking and intent to graph claims and label passages, with α(q) fusing them into the context package. To be drawn; no data needed.
+2. **A context package.** The text rendering of one development question, from `data/processed/retrieval/context_examples/`. I09 (*Does warfarin cause bleeding?*: two families, an indicated-and-contraindicated marker) or L06 (*sertraline* with *MAO inhibitors*: class paths and a risk-level disagreement).
+3. **Where the channels disagree.** A stacked bar of the 96 graph-only claims: recovered by re-normalisation (6), detection miss reached by dictionary or variant (7), detection miss reached only through SapBERT (28), no label passages (8), not stated in the label (46, an upper bound). Data: `relink_compare.json`, `relink_diagnosis.json`.
+4. **Sensitivity.** The distribution of the per-setting mean top-5 overlap over the 248 admissible joint settings, and one-at-a-time curves for the near-match threshold, b_0 and b_E, with the rejected settings marked. Data: `sensitivity.json`.
+5. **α by intent and by ĥ** on the development questions. Data: `coverage.json`.
+6. **The DDIExtraction 2013 table** of step 5.8, with the two diagnostic rows. Data: `ddi_eval.json`.
+
+## Phase 6 requirements
+
+These follow from Phase 5 results and are conditions on the Phase 6 design, not options:
+
+1. **A measure in which α can act.** α is constant within a question, so it reorders claims only when they mix S_graph and S_vector differently. On the development questions, fixed α = 0.5 ranks differently from α(q) in only 4 of 34 questions. The evaluation must therefore include at least one decision that compares fused scores across claims or questions, in addition to per-question rank metrics: either a fixed context budget split between graph claims and passages by S, or a score threshold for inclusion in the context. Adaptive α, fixed α = 0.5, and α with only one of its inputs are compared on that measure.
+2. **An in-pipeline retriever comparison.** MedCPT, BGE-base and BM25 are compared inside the pipeline on the gold set, with S_vector computed from each and the background CDF recalibrated per model. This, not DDIExtraction 2013, decides the encoder.
+3. **α tuned on a disjoint development split,** with the hand-set and tuned values both reported on the held-out part. The hard constraints apply to the tuning search too.
+4. **The ablations already fixed in Phase 5:** fixed 50/50 hybrid; α with only intent, only ĥ, or only E; h_g in place of ĥ (which tests whether the pre-retrieval hop estimate is adequate); near-match claims removed; verbalised graph edges added to the vector index.
+5. **Gold questions written independently of the development questions,** so that no rule tuned on the 34 development questions is evaluated on them.
+
+## Open questions
+
+- **The 35 Phase 2 detection misses** (*QTc prolongation*, *INR*, and others). Change detection only through Phase 2's own evaluation, or from misses on the Phase 6 development split checked on its held-out part.
+- **Co-mention in tables as support.** Rifampin's interaction table supports fluconazole–warfarin. Candidates to measure in Phase 6: restricting support to the claim's own drugs' labels, or down-weighting `in_table` passages.
+- **Recalibrating the S_vector background** on real questions. The current background comes from template-shaped pseudo-questions.
+- **SIDER `text_mention` indications** (Phase 3, limitation 7). These matter only if a later phase reads SIDER indications.
+- **Label-derived edges.** They are deliberately absent at this stage. When Phase 2 relation extraction (steps 2.5–2.6) adds them, the vector channel loses its exclusive evidence and the hybrid's testing condition changes; this has to be designed for.
+- **BM25 stemming,** which is not configured (no PyStemmer), as a Phase 6 variant.
+
