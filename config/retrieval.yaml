@@ -1,0 +1,56 @@
+# Query-adaptive hybrid retrieval (Phase 5; Novelty 3).  Read by src/retrieval/*.
+#
+# Hop counts are in EDGES (relationships) everywhere in this project.
+# Label-derived edges are deliberately absent from the graph at this stage (docs/build_log/phase-5.md):
+# FDA label text reaches the retriever only through the passage indexes below.
+
+version: retrieval-2026-12-29
+
+# ---------------------------------------------------------------------------------------------------------
+# Step 5.1: passage corpus (src/retrieval/corpus.py), built from the Phase 2 label sentences.
+corpus:
+  kinds: [sentence]            # headings and titles are not passages; they become the passage title
+  drop_duplicates: true        # rows with dup_of set repeat a sentence of the same label (Phase 2)
+  # Kept, but flagged on the passage, so they can be filtered or ablated later:
+  #   is_highlights (Highlights of Prescribing Information summarise the full text)
+  #   in_table / table_like (table rows as text, e.g. "Hematoma 35 (1.3) 76 (2.8)")
+  #   is_combination (a combination product's label: the sentence may concern either ingredient)
+  # Mentions used to link passages to graph nodes:
+  drop_suppressed_mentions: true   # Phase 2 false-positive rules
+  drop_xref_mentions: true         # mentions inside cross-references such as "[see Warnings (5.5)]"
+  section_names:                   # section key -> name used in the passage title
+    boxed_warning: Boxed Warning
+    contraindications: Contraindications
+    warnings_and_cautions: Warnings and Precautions
+    warnings: Warnings
+    precautions: Precautions
+    adverse_reactions: Adverse Reactions
+    drug_interactions: Drug Interactions
+    mechanism_of_action: Mechanism of Action
+
+# ---------------------------------------------------------------------------------------------------------
+# Step 5.2: dense passage index (src/retrieval/dense_index.py).
+# MedCPT (Jin et al. 2023, Bioinformatics 39:btad651): asymmetric query / article encoders trained on
+# PubMed search logs; [CLS] embeddings, inner-product similarity (not normalised), as in the model card.
+# Weights: NCBI, US-government work; cached in data/raw/models/.
+dense:
+  article_encoder: ncbi/MedCPT-Article-Encoder
+  article_revision: d05a736da4bb84ee4057b7f7999485be6ed85465
+  query_encoder: ncbi/MedCPT-Query-Encoder
+  query_revision: d83a36cc6b8e3a5c5e9d9d6ba156808c1643dcbc
+  article_max_length: 512      # model card value; longer passages are truncated (counted in the log)
+  query_max_length: 64         # model card value
+  batch_size: 64
+  seed: 13
+  # comparison encoder for the DDIExtraction 2013 retrieval check (step 5.8); not used by the method
+  comparison_encoder: BAAI/bge-base-en-v1.5
+  comparison_revision: a5beb1e3e68b9ab74eb54cfd186867f64f240e1a
+
+# ---------------------------------------------------------------------------------------------------------
+# Step 5.2: BM25 index (src/retrieval/bm25_index.py), over the same passages (title + text).
+bm25:
+  method: lucene               # bm25s scoring variant
+  k1: 1.2                      # Lucene / Elasticsearch defaults
+  b: 0.75
+  stopwords: en
+  stemmer: null                # no stemming (would need PyStemmer); a stemmed variant can be a Phase 6 check

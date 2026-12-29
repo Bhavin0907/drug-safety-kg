@@ -43,6 +43,39 @@ Phase 4 scores interaction, adverse-reaction and contraindication claims. Phase 
 
 ## Steps
 
+### Step 5.1: Passage corpus
+
+The passage corpus (`src/retrieval/corpus.py`) holds one passage per FDA label sentence from Phase 2. The 125,423 label units of Phase 2 include 109,898 sentences; headings and titles are not passages. The 2,501 sentences marked as repeats of another sentence of the same label are dropped, which leaves **107,397 passages from 1,001 labels**. Passage text is the unmodified sentence, and each passage keeps its label set ID, SPL ID, version, effective date, section and character offsets, so that a passage carries the same provenance on the text side as an edge does on the graph side. For the article encoder, each passage gets a title made of its ingredients, section and subsection (for example *doxorubicin | Drug Interactions: Concomitant Use of 6-Mercaptopurine*). A sentence that does not name its drug, such as a dosage or packaging statement, can then still be retrieved by drug name.
+
+| Section group | Passages |
+|---|---|
+| Warnings (warnings and precautions, warnings, precautions) | 53,330 |
+| Adverse reactions | 31,997 |
+| Drug interactions | 12,253 |
+| Contraindications | 3,751 |
+| Boxed warning | 3,679 |
+| Mechanism of action | 2,387 |
+| **Total** | **107,397** |
+
+Three kinds of passage are kept but flagged, so that they can be filtered or ablated later:
+- Highlights of Prescribing Information (8,054), which summarise the full text;
+- table rows rendered as text (6,720, e.g. *Hematoma 35 (1.3) 76 (2.8)*);
+- sentences from combination-product labels (1,914), which may concern either ingredient.
+
+Label effective dates range from 2019-12-18 to 2027-01-01; 47 passages come from labels whose effective date is later than the build date (2026-12-29), as published by openFDA.
+
+**Links to the graph.** Passages are linked to graph nodes in two ways, and the links are stored in a separate table. First, every passage is linked to its label's ingredients: all 107,421 such links resolve to `Drug` nodes. Second, each Phase 2 mention in the sentence is linked through its normalised identifiers. The 15,085 mentions removed by the Phase 2 false-positive rules and 1,826 mentions inside cross-references (such as *[see Warnings and Precautions (5.5)]*) are excluded, and 50,949 mentions that Phase 2 left unmapped are counted but not linked. Several identifiers of one mention often resolve to one node (for example, a MedDRA term and a DrugCentral concept for the same condition), so links are collapsed to one per mention and node. A mention counts as ambiguous only if it resolves to more than one distinct node.
+
+| Linked node label | Links | In the graph | Distinct nodes | Passages linked | Ambiguous links |
+|---|---|---|---|---|---|
+| Reaction | 134,318 | 134,318 | 3,514 | 49,347 | 0 |
+| Condition | 125,502 | 123,517 | 1,773 | 46,622 | 2,262 |
+| Drug | 92,772 | 84,784 | 1,086 | 52,715 | 736 |
+| DrugClass | 26,691 | 24,428 | 409 | 13,575 | 10,740 |
+| Target | 8,307 | 8,307 | 309 | 3,483 | 5,270 |
+
+85,600 passages (79.7%) mention at least one graph node besides their own label's drug; the other 21,797 can be retrieved only through text similarity, never through a graph link. Drug mentions outside the graph (7,988 links) name drugs outside the SIDER-based drug universe. Ambiguity is concentrated in classes and targets, where the same name occurs in several vocabularies (DrugClass) or in several organisms (*renin* resolves to six DrugCentral targets). A span typed both as a condition and as a reaction (such as *diarrhea*) is linked as both, and the query intent decides which link a claim uses. Passages are not loaded into Neo4j, so the graph schema is unchanged.
+
 | Step | Script | Purpose |
 |---|---|---|
 | 5.1 | `src/retrieval/corpus.py` | Passage table from FDA label sentences, with provenance and links to graph nodes |
