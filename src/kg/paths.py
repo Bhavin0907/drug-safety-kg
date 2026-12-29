@@ -48,7 +48,7 @@ from neo4j import Query
 from neo4j.exceptions import ClientError
 
 from src.ingest.common import REPO_ROOT, get_logger, start_logging
-from src.kg.common import KG, driver
+from src.kg.common import AFFIRMED_PATH, KG, driver
 
 log = get_logger("kg_paths")
 CONFIG = REPO_ROOT / "config" / "paths.yaml"
@@ -265,8 +265,11 @@ def interaction_shapes(cfg: dict, include_disabled: bool = False) -> list[Shape]
     return shapes
 
 
+# Every path query ends with _RETURN; its WHERE keeps only paths without a negated edge (polarity guard,
+# src/kg/common.py): a negated label edge is never part of a positive path.
 _RETURN = """
-WHERE size(coll.distinct(nodes(p))) = length(p) + 1 - size([r IN relationships(p) WHERE startNode(r) = endNode(r)]) {extra}
+WHERE size(coll.distinct(nodes(p))) = length(p) + 1 - size([r IN relationships(p) WHERE startNode(r) = endNode(r)])
+  AND """ + AFFIRMED_PATH + """ {extra}
 RETURN [n IN nodes(p) | {{labels: labels(n), props: properties(n)}}] AS nodes,
        [i IN range(0, length(p) - 1) |
           {{type: type(relationships(p)[i]), props: properties(relationships(p)[i]),

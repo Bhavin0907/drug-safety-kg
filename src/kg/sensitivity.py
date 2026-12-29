@@ -43,7 +43,7 @@ from src.ingest.common import REPO_ROOT, get_logger, start_logging
 from src.kg import confidence as C
 from src.kg import paths as P
 from src.kg import scoring as S
-from src.kg.common import KG, driver
+from src.kg.common import KG, affirmed, driver
 
 log = get_logger("kg_sensitivity")
 CONFIG = REPO_ROOT / "config" / "sensitivity.yaml"
@@ -69,7 +69,8 @@ def load_edges(session, ccfg: dict, eidx: dict[str, int]) -> pd.DataFrame:
         if t in ab_types:
             opt = "OPTIONAL MATCH (x)-[f:REPORTED_WITH]->(y) "
             cols += ["x.rxcui AS rxcui", "y.pt_key AS pt_key", "f.a AS faers_a", "f.ic AS faers_ic"]
-        df = pd.DataFrame(session.run(f"MATCH (x)-[e:{t}]->(y) {opt}RETURN {', '.join(cols)}").data())
+        # same edge universe as scoring.EDGES_Q: negated label edges excluded (polarity guard)
+        df = pd.DataFrame(session.run(f"MATCH (x)-[e:{t}]->(y) WHERE {affirmed('e')} {opt}RETURN {', '.join(cols)}").data())
         if t in ab_types:
             df = df.merge(C.zero_pairs(), on=["rxcui", "pt_key"], how="left")
         for f in flags:

@@ -22,3 +22,5 @@ pyyaml==6.0.5
 scipy==1.17.1
 # Phase 5 step 5.2: BM25 index over label passages
 bm25s==0.3.18
+# Phase 2 step 2.8: test suite (polarity guard)
+pytest==9.2.0

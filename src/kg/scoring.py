@@ -42,7 +42,7 @@ import yaml
 
 from src.ingest.common import REPO_ROOT, get_logger, start_logging
 from src.kg import paths as P
-from src.kg.common import KG, driver
+from src.kg.common import KG, affirmed, driver
 
 log = get_logger("kg_scoring")
 SCORING = REPO_ROOT / "config" / "scoring.yaml"
@@ -193,12 +193,13 @@ class ClaimTable:
         return np.diff(np.append(self.g.cs_claim_start, len(self.g.cs_start)))
 
 
+# polarity guard (src/kg/common.py): negated label edges are neither in the edge universe nor claims
 EDGES_Q = """
-MATCH ()-[e:{t}]->()
+MATCH ()-[e:{t}]->() WHERE """ + affirmed("e") + """
 RETURN e.edge_id AS edge_id, type(e) AS type, e.source AS source, e.confidence AS confidence
 """
 DIRECT_Q = """
-MATCH (d:Drug)-[e:{types}]->(r:{label})
+MATCH (d:Drug)-[e:{types}]->(r:{label}) WHERE """ + affirmed("e") + """
 RETURN d.rxcui AS a_key, d.name AS a_name, toString(r.{key}) AS b_key, r.{name} AS b_name, e.edge_id AS edge_id,
        e.source AS source
 """

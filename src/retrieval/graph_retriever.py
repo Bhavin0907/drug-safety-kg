@@ -58,7 +58,7 @@ import yaml
 from src.ingest.common import get_logger, start_logging
 from src.kg import paths as P
 from src.kg import scoring as S
-from src.kg.common import KG, driver
+from src.kg.common import KG, affirmed, driver
 from src.retrieval.common import RETRIEVAL, load_config
 from src.retrieval.intent import IntentEstimate, entities, estimate
 from src.retrieval.link import DEV_QUERIES, Linker, LinkedQuery
@@ -302,7 +302,7 @@ class GraphRetriever:
         for d in drugs:
             for k in d.keys:
                 rows = s.run("MATCH (:Drug {rxcui: $k})-[t:TARGETS {is_moa: true}]->(x:Target) "
-                             "RETURN DISTINCT x.target_id AS key, x.name AS name ORDER BY key", k=k).data()
+                             f"WHERE {affirmed('t')} RETURN DISTINCT x.target_id AS key, x.name AS name ORDER BY key", k=k).data()
                 if targets:
                     tk = {t for o in targets for t in o.keys}
                     rows = [r for r in rows if r["key"] in tk]
@@ -317,7 +317,7 @@ class GraphRetriever:
                 if targets:
                     continue
                 rows = s.run("MATCH (:Drug {rxcui: $k})-[i:IN_CLASS]->(x:DrugClass) WHERE i.class_type IN $t "
-                             "RETURN DISTINCT x.class_id AS key, x.name AS name ORDER BY key", k=k,
+                             f"AND {affirmed('i')} RETURN DISTINCT x.class_id AS key, x.name AS name ORDER BY key", k=k,
                              t=sorted(with_types)).data()
                 for r in rows:
                     o = EntityRef(None, "DrugClass", [r["key"]], [r["name"]])
@@ -330,8 +330,8 @@ class GraphRetriever:
                         out.append(c)
         if not drugs and targets:
             for o in targets:
-                rows = s.run("MATCH (d:Drug)-[:TARGETS {is_moa: true}]->(:Target {target_id: $t}) "
-                             "RETURN DISTINCT d.rxcui AS key, d.name AS name ORDER BY key", t=o.keys[0]).data()
+                rows = s.run("MATCH (d:Drug)-[m:TARGETS {is_moa: true}]->(:Target {target_id: $t}) "
+                             f"WHERE {affirmed('m')} RETURN DISTINCT d.rxcui AS key, d.name AS name ORDER BY key", t=o.keys[0]).data()
                 for r in rows[: self.gc["top_k"]]:
                     paths, comp = self._paths(s, P.NodeRef("Drug", r["key"]), P.NodeRef("Target", o.keys[0]),
                                               rel_types=["TARGETS"], keep=moa)
@@ -364,8 +364,7 @@ class GraphRetriever:
             phrases = sorted({o.text for o in objs if o.label == olab and o.text})
             for d in [r for r in side if r.label == "Drug"]:
                 for k in d.keys:
-                    q = (f"MATCH (:Drug {{rxcui: $k}})-[:{'|'.join(types)}]->(x:{olab}) "
-                         f"RETURN DISTINCT x.{P.KEYS[olab]} AS key, x.{P.NAMES[olab]} AS name ORDER BY key")
+                    q = near_query(types, olab)
                     nb = [r for r in s.run(q, k=k).data() if (f, k, r["key"]) not in taken and r["name"]]
                     if not nb or not phrases:
                         continue
@@ -493,6 +492,12 @@ class GraphRetriever:
                 q = f"MATCH (n:{lab}) WHERE n.{P.KEYS[lab]} IN $k RETURN n.{P.KEYS[lab]} AS k, n.{P.NAMES[lab]} AS n"
                 out.update({(lab, r["k"]): r["n"] for r in s.run(q, k=keys)})
         return out
+
+
+def near_query(types: list[str], olab: str) -> str:
+    """Objects one affirmed edge of the given types away from a drug ($k), for near matching."""
+    return (f"MATCH (:Drug {{rxcui: $k}})-[e:{'|'.join(types)}]->(x:{olab}) WHERE {affirmed('e')} "
+            f"RETURN DISTINCT x.{P.KEYS[olab]} AS key, x.{P.NAMES[olab]} AS name ORDER BY key")
 
 
 def check(linker: Linker, gr: GraphRetriever, cfg: dict) -> dict:

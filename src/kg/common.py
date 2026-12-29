@@ -26,6 +26,19 @@ EVIDENCE_CLASS = {"SIDER": "curated", "DrugCentral": "curated", "FAERS": "dispro
                   "FDA label": "regulatory_label"}
 
 
+# Polarity guard (Phase 2 step 2.8). FDA-label edges carry polarity = "affirmed" or "negated"; a negated
+# edge records that a label DENIES the relation ("no interaction was observed"). It must never be read as
+# an assertion. Every query that reads relationships as claims (paths, claim tables, retrieval, context)
+# applies one of these conditions; edges without the property (all other sources) are affirmed.
+# tests/test_negation_guard.py checks that every such query uses them and that negated edges stay out.
+def affirmed(var: str) -> str:
+    """Cypher condition: relationship `var` is not a negated statement."""
+    return f"coalesce({var}.polarity, 'affirmed') <> 'negated'"
+
+
+AFFIRMED_PATH = "all(r_ IN relationships(p) WHERE coalesce(r_.polarity, 'affirmed') <> 'negated')"
+
+
 def driver():
     from dotenv import load_dotenv
     from neo4j import GraphDatabase

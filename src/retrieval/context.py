@@ -43,6 +43,7 @@ import yaml
 
 from src.ingest.common import REPO_ROOT, get_logger, start_logging
 from src.kg import paths as P
+from src.kg.common import affirmed
 from src.retrieval.bm25_index import load_index
 from src.retrieval.common import RETRIEVAL, load_config
 from src.retrieval.hybrid import Hybrid
@@ -71,6 +72,16 @@ def _version(name: str) -> str:
 def _digest(pkg: dict) -> str:
     body = {k: v for k, v in pkg.items() if k not in ("seconds", "stamp")}
     return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
+
+
+
+def indication_query() -> str:
+    """Affirmed INDICATED_FOR edges between drugs $a and conditions $b (for the indicated-and-contraindicated
+    conflict); module-level so tests/test_negation_guard.py can run it."""
+    return (f"MATCH (d:Drug)-[r:INDICATED_FOR]->(c:Condition) WHERE d.{P.KEYS['Drug']} IN $a "
+            f"AND c.{P.KEYS['Condition']} IN $b AND {affirmed('r')} RETURN r.edge_id AS edge_id, r.source AS source, "
+            "r.source_ref AS source_ref, r.methods AS methods, r.evidence_tier AS evidence_tier, "
+            "r.confidence AS confidence ORDER BY edge_id")
 
 
 class ContextBuilder:
@@ -119,10 +130,7 @@ class ContextBuilder:
                 conflicts.append({"type": "risk_level_disagreement", "source": "DrugCentral",
                                   "levels": {k: sorted(set(v)) for k, v in sorted(risk.items())}})
         if c.family == "contraindication" and c.subject["label"] == "Drug" and c.object["label"] == "Condition":
-            q = (f"MATCH (d:Drug)-[r:INDICATED_FOR]->(c:Condition) WHERE d.{P.KEYS['Drug']} IN $a "
-                 f"AND c.{P.KEYS['Condition']} IN $b RETURN r.edge_id AS edge_id, r.source AS source, "
-                 "r.source_ref AS source_ref, r.methods AS methods, r.evidence_tier AS evidence_tier, "
-                 "r.confidence AS confidence ORDER BY edge_id")
+            q = indication_query()
             with self.h.graph.driver.session() as s:
                 ind = [dict(r) for r in s.run(q, a=c.subject["keys"], b=c.object["keys"])]
             if ind:
