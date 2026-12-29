@@ -211,6 +211,36 @@ graph:
     families: [adverse_reaction, contraindication]
 
 # ---------------------------------------------------------------------------------------------------------
+# Step 5.6: query-adaptive weight and fusion (src/retrieval/hybrid.py). Novelty 3.
+#   alpha(q) = a_min + (a_max - a_min) * sigmoid( b0 + sum_i p(i|q) b_intent[i] + b_h (h_hat - 1) + b_E E )
+#   S(d|q)   = alpha(q) S_graph(d) + (1 - alpha(q)) S_vector(d);  claims ranked by p(family|q) * S(d|q)
+# Inputs: p(i|q) and h_hat from the question alone (step 5.4; h_g is never an input), E from the graph
+# channel (exact claims only). PROVISIONAL values set by reasoning (Phase 5); tuned on a disjoint
+# development split in Phase 6. Worked values (phase-5.md): a direct interaction with E = 0.79 gets
+# alpha = 0.74; an adverse-reaction question with no graph evidence gets 0.37 (sigma(-0.7) = 0.332).
+alpha:
+  a_min: 0.1                   # neither channel is ever silenced (recall matters most in drug safety)
+  a_max: 0.9
+  b0: -1.0
+  b_intent:                    # prior trust in the graph per intent, by curated coverage of that intent
+    interaction: 0.8           # DrugCentral ddi: curated, class-level and ingredient-level
+    contraindication: 0.8      # DrugCentral contraindications: curated
+    adverse_reaction: 0.3      # SIDER + FAERS: broad, but label text adds much (and FAERS is a signal)
+    mechanism: -0.5            # sparse is_moa targets; mechanism-of-action sections state it in prose
+  b_h: 0.5                     # per edge beyond the first: one passage rarely chains facts
+  b_E: 2.0                     # stronger graph evidence earns more weight
+  fixed_baseline: 0.5          # the fixed-weight hybrid baseline (not the method)
+  # HARD constraints (decision 2026-12-29): hybrid.py refuses a configuration that breaks one, and the
+  # sensitivity analysis rejects such settings (as the evidence ranking on effective weights in Phase 4).
+  constraints:
+    - "b_h > 0"
+    - "b_E > 0"
+    - "b_intent.interaction > b_intent.adverse_reaction"
+    - "b_intent.contraindication > b_intent.adverse_reaction"
+    - "b_intent.adverse_reaction > b_intent.mechanism"
+    - "0 <= a_min < a_max <= 1"
+
+# ---------------------------------------------------------------------------------------------------------
 # Phase 5 sensitivity analysis (run in step 5.8). Parameters varied one at a time and jointly (fixed seed);
 # settings that break a hard constraint are REJECTED, not warned about (as the evidence ranking in Phase 4).
 sensitivity:
@@ -218,3 +248,42 @@ sensitivity:
   n_joint: 300
   ranges:
     near_match_threshold: [0.70, 0.90]     # graph.near_match.threshold (decision 2026-12-29)
+    a_min: [0.0, 0.3]
+    a_max: [0.7, 1.0]
+    b0: [-2.0, 0.0]
+    b_intent.interaction: [0.3, 1.3]
+    b_intent.contraindication: [0.3, 1.3]
+    b_intent.adverse_reaction: [-0.2, 0.8]
+    b_intent.mechanism: [-1.0, 0.0]
+    b_h: [0.0, 1.0]                        # 0 itself is inadmissible (b_h > 0) and is rejected if drawn
+    b_E: [0.5, 4.0]
+
+# ---------------------------------------------------------------------------------------------------------
+# Step 5.6: vector channel (src/retrieval/vector_retriever.py).
+# S_vector(claim) = percentile of the best MedCPT similarity among the claim's supporting passages against a
+# fixed, query-independent background: the pooled top-100 similarities of templated pseudo-questions built
+# from seeded random Phase 4 claims (calibration only, never evaluation). Chosen over all query-passage
+# pairs (every plausible passage then scores ~1.0) and over the subject drug's own passages (compressed
+# near 1); measured on 2026-12-29, see phase-5.md. Only quantiles are stored, never the pseudo-questions.
+# A passage SUPPORTS a claim when it is linked to the subject (its label's drug, or a mention of it) and
+# mentions the object (step 5.1 links): the vector channel inherits the graph's identifier discipline.
+vector:
+  background:
+    per_family: 300            # pseudo-questions per family (4 families)
+    top_n: 100                 # top similarities per pseudo-question pooled into the background
+    quantiles: 1001
+    seed: 13
+    templates:
+      interaction: "Does {a} interact with {b}?"
+      adverse_reaction: "Does {a} cause {b}?"
+      contraindication: "Is {a} contraindicated in {b}?"
+      mechanism: "How does {a} work?"
+  pool_top_n: 50               # passages of the question's entity pool that may propose text-only claims
+  text_only_top_k: 20          # text-only claims kept per family (highest S_vector first)
+  passages_per_claim: 3        # supporting passages recorded per claim
+  context_passages: 10         # best passages of the pool returned as context, claim or not
+  object_label:                # node label of a claim's object, per family (text-only proposals)
+    adverse_reaction: [Reaction]
+    contraindication: [Condition]
+    interaction: [Drug, DrugClass]
+    mechanism: [Target, DrugClass]

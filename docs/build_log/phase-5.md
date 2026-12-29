@@ -197,6 +197,77 @@ This is the object-side counterpart of the vector channel's failure in step 5.2.
 
 Restricting candidates to the drug's own neighbourhood means a near-match can only surface a fact the graph already holds about that drug. On the development questions this recovers metformin's contraindication in *Impaired renal function disorder* (similarity 0.91, S = 0.88) and acetaminophen's *Liver injury* (0.82, S = 0.61). It adds fair readings such as *raise blood pressure* → *Hypertension* (0.83) and *low blood sugar* → *Hypoglycaemia* (0.81). It also adds narrower or broader terms, which the marking keeps distinct from exact matches: *diarrhea* → *Diarrhoea haemorrhagic* (0.82, S = 0.03), *myocardial infarction* → *Infarction* (0.84). Propranolol with *asthma* gains no near-match: the graph records *Bronchospasm*, a different concept, which the threshold correctly keeps apart; this fact is left to the label text. E is unchanged by construction (metformin: 0.13).
 
+### Step 5.6: S_vector, the adaptive weight and fusion
+
+**Supporting passages.** A label passage supports a claim (subject, object) when two conditions hold, both decided by the step 5.1 links:
+- it is linked to the subject, either because it is in the subject drug's label or because it mentions the subject;
+- it mentions the object.
+
+Similarity alone never makes a passage support a claim. The vector channel therefore inherits the graph's identifier discipline, and the omeprazole/esomeprazole confusion of step 5.2 cannot turn into a claim. Similarity is used only to choose and score among passages that already qualify.
+
+**S_vector.** MedCPT inner products are not on a probability scale, and their range shifts from question to question. So S_vector maps the best similarity among a claim's supporting passages through a fixed, query-independent background CDF F:
+
+S_vector(d | q) = F(max over supporting passages p of sim(q, p)).
+
+A claim with no supporting passage has S_vector = 0. The background is built from 1,200 templated pseudo-questions over seeded random Phase 4 claims. It pools the top 100 similarities of each pseudo-question over the whole corpus, 120,000 values in all, and stores only quantiles and metadata. Its median is 65.24, its 10th and 90th percentiles are 62.2 and 68.36, and its 1st and 99th are 58.78 and 70.72.
+
+Two alternative backgrounds were rejected on the same pseudo-questions. For each one we measured where each pseudo-question's best supporting passage fell (10th / 50th / 90th percentiles):
+
+| Background | Best supporting passage, 10th / 50th / 90th |
+|---|---|
+| All query–passage pairs | 0.999 / 1.0 / 1.0 |
+| The subject drug's own label passages | 0.74 / 0.97 / 0.998 |
+| Pooled top-100 over the whole corpus (adopted) | 0.47 / 0.93 / 0.996 |
+
+The all-pairs background saturates, because almost any on-topic passage beats almost every passage in the corpus. The pooled top-100 background compares a supporting passage with the passages that *would* be retrieved, and it keeps the most spread. One caveat: the pseudo-questions are template-shaped. Real questions are phrased more variously, so their similarities may sit lower on this scale. Recalibrating F on the Phase 6 development split is a planned check.
+
+**Text-proposed claims.** The text channel also proposes claims of its own, from the 50 most similar passages among those linked to the question's drug-side entities. The pool falls back to the object entities when the question names no drug. A proposal is the question's drug paired with every node of the family's object type that the passage mentions, restricted to the question's object nodes when it names some. Two rules keep proposals on the question:
+- A question naming two or more drug-side entities is about those entities (step 5.4), so interaction proposals stay within that set.
+- Without this rule, *Does fluconazole increase warfarin levels?* drew in itraconazole and ketoconazole from warfarin's azole passage, and these outranked the pair actually asked about. Proposals are deduplicated at the node-key level, and in either direction for interactions. In the first run, *Can I take Coumadin with aspirin?* listed the warfarin–aspirin pair three times, under different keys and in both orders.
+
+A proposed pair is then looked up in the graph. If the graph holds evidence for it, the claim gets its real S_graph and is labelled `graph_and_text`; if not, it is `text_only` with S_graph = 0. Every fused claim therefore carries one of three statuses: `graph_and_text`, `graph_only` (S_vector = 0) or `text_only` (S_graph = 0).
+
+**The adaptive weight.**
+
+α(q) = a_min + (a_max − a_min) · σ(b_0 + Σ_i p(i | q) b_i + b_h (ĥ − 1) + b_E · E)
+
+The parameters are hand-set by reasoning for this phase: a_min = 0.1, a_max = 0.9, b_0 = −1.0, b_h = 0.5 and b_E = 2.0. The intent priors are 0.8 for interaction and contraindication, 0.3 for adverse reactions and −0.5 for mechanism. They are provisional and will be tuned on a disjoint development split in Phase 6, where both the hand-set and the tuned values will be reported.
+
+The bounds a_min and a_max mean neither channel is ever silenced: recall matters most in drug safety. The intent priors favour the graph for interactions and contraindications, the families where curated and label-backed edges are densest. They favour text for mechanism questions, whose answers are mostly explanatory prose. A question with no estimable hop count uses ĥ = 1. As two worked values:
+- a direct interaction question with E = 0.79 gets α = 0.74;
+- an adverse-reaction question with no graph evidence gets α = 0.37.
+
+**Hard constraints.** The admissible parameter space is the same in the configuration and in the sensitivity analysis:
+- b_h > 0;
+- b_E > 0;
+- b_interaction > b_adverse_reaction;
+- b_contraindication > b_adverse_reaction;
+- b_adverse_reaction > b_mechanism;
+- 0 ≤ a_min < a_max ≤ 1.
+
+A setting that breaks any of them is refused when it is loaded, not reported with a warning. The sensitivity harness of step 5.8 applies the same check to every sampled setting. This mirrors the evidence-ranking constraint of Phase 4. The constraints encode the design's claims, that more graph evidence and more hops shift weight to the graph and that the intent ordering holds; a parameter set contradicting them would be a different method, not a variant of this one. The constraint strings are evaluated by a small expression walker over parameter names and numbers, never by `eval`.
+
+**Fusion and ranking.** S(d | q) = α(q) S_graph(d) + (1 − α(q)) S_vector(d). Claims are ranked by p(f | q) · S(d | q), the same intent weighting step 5.5 introduced for the graph channel alone, so a claim from a family the question barely implies cannot lead the list. A fixed-weight baseline, with α = 0.5 for every question, is available from the same code path for Phase 6.
+
+**Development-question results** (diagnostic only; the expectations are not an evaluation set):
+- The constraint check refuses deliberately broken settings of b_h, b_E and the mechanism prior.
+- α increases strictly in E and in ĥ.
+- The worked values come out as stated (0.739 and 0.365).
+- Over the 35 development questions α ranges from 0.365 to 0.81:
+  - 0.365 for the isotretinoin question, which has no graph evidence;
+  - 0.55 for mechanism questions;
+  - 0.74 for direct interactions;
+  - 0.81 for *Does sertraline interact with MAO inhibitors?*, with ĥ = 2.
+- The fused lists hold 154 `graph_and_text`, 96 `graph_only` and 118 `text_only` claims.
+
+The `text_only` claims are where the deliberately absent label evidence enters. *Can patients with asthma take propranolol?* has E = 0 and α = 0.44, and its two claims, propranolol with asthma as a contraindication and as an adverse reaction, both rest on the label text. *Is metformin contraindicated in renal impairment?* ranks the label's *Renal failure syndrome* contraindication (S_vector = 0.998) first, above the graph's near-match.
+
+**Limitation: S_vector = 0 is mostly a passage-normalisation gap.** 88 of the 96 `graph_only` claims belong to a subject drug that does have label passages, so the zero does not come from missing labels. Two cases show the cause:
+- Vandetanib's label says "QT prolongation" in five passages, but the step 5.1 links map that phrase to *long QT syndrome* and to a Condition, never to the preferred term *Electrocardiogram QT prolonged* on which the graph claim sits.
+- Warfarin's label mentions INR in 19 passages, and none is linked to an INR term.
+
+The query-side linker of step 5.3 resolves both phrases, but the passage links come from the Phase 2 mention normalisation, which is weaker. S_vector for graph-held claims therefore understates the label support. The understatement is conservative, since it can only lower S, but it reduces how often the two channels corroborate each other. Re-linking passage mentions with the step 5.3 cascade is recorded as an open item; the rate is reported in step 5.8's coverage measures.
+
 | Step | Script | Purpose |
 |---|---|---|
 | 5.1 | `src/retrieval/corpus.py` | Passage table from FDA label sentences, with provenance and links to graph nodes |
@@ -204,3 +275,4 @@ Restricting candidates to the drug's own neighbourhood means a near-match can on
 | 5.3 | `src/retrieval/link.py` | Query entity linking: dictionary, variant, fuzzy and SapBERT cascade; development queries in `config/dev_queries.yaml` |
 | 5.4 | `src/retrieval/intent.py` | Intent distribution (cue and entity-type votes, two-drug rule) and hop estimate in edges |
 | 5.5 | `src/retrieval/graph_retriever.py` | Candidate claims per family and question shape, scored by the Phase 4 propagation, with evidence paths, provenance, h_g and E |
+| 5.6 | `src/retrieval/vector_retriever.py`, `src/retrieval/hybrid.py` | S_vector from supporting passages on a background CDF; text-proposed claims; α(q) with hard constraints; fusion and p(f\|q)·S ranking; fixed-weight baseline |

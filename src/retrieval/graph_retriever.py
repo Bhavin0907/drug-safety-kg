@@ -118,6 +118,8 @@ class GraphResult:
     status: list[str]                # drug_not_in_graph, unsupported_shape:<family>, no_claims, ...
     seconds: float
     config_version: str = ""
+    side_refs: list[EntityRef] = field(default_factory=list)   # the question's drug-side entities
+    obj_refs: list[EntityRef] = field(default_factory=list)    # its object entities (one node each)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -191,7 +193,7 @@ class GraphRetriever:
             for b in obj.keys:
                 if (subj.label, a) == (obj.label, b):
                     continue
-                ps, c = self._paths(s, P.NodeRef(subj.label, a), P.NodeRef(obj.label, b), **kw)
+                ps, c = self._paths(s, P.NodeRef(subj.label, a), P.NodeRef(obj.label, b), **kw)  # kw may hold keep
                 out += ps
                 complete &= c
         seen, uniq = set(), []                     # the same path can be found from two class nodes of a span
@@ -453,7 +455,35 @@ class GraphRetriever:
         tot = sum(pf.values())
         E = sum(pf[f] * efam[f] for f in fams) / tot if tot else 0.0      # expectation over the intent distribution
         return GraphResult(lq.query, fams, claims, E, max(efam.values(), default=0.0), efam, est.hops,
-                           claims[0].h_g if claims else None, status, round(time.time() - t0, 2), self.cfg["version"])
+                           claims[0].h_g if claims else None, status, round(time.time() - t0, 2), self.cfg["version"],
+                           side, objs)
+
+    def claim_for(self, family: str, subj: EntityRef, obj: EntityRef) -> ClaimCandidate | None:
+        """The graph claim for one (subject, object) pair proposed by the text channel, scored from its live
+        paths, or None if the graph holds no evidence for it. Used so that a pair the graph holds but did not
+        rank in its top_k is labelled graph_and_text with its real S_graph, never text_only."""
+        with self.driver.session() as s:
+            if family == "interaction" and subj.label == obj.label == "Drug":
+                ps = P.interaction_paths(s, P.NodeRef("Drug", subj.keys[0]), P.NodeRef("Drug", obj.keys[0]),
+                                         self.pcfg, max_paths=self.gc["max_paths"])
+                return self._claim(family, "drug_drug", subj, obj, ps.paths, ps.complete)
+            if family == "interaction" and subj.label == "Drug" and obj.label == "DrugClass":
+                paths, comp = self._pooled(s, subj, obj, patterns=self.gc["patterns"]["drug_class_interaction"],
+                                           max_edges=2)
+                return self._claim(family, "drug_class", subj, obj, paths, comp)
+            if family in DIRECT_TYPES and subj.label == "Drug" and obj.label == DIRECT_TYPES[family][1]:
+                paths, comp = self._pooled(s, subj, obj, rel_types=DIRECT_TYPES[family][0], max_edges=1)
+                return self._claim(family, "drug_object", subj, obj, paths, comp)
+            if family == "mechanism" and subj.label == "Drug" and obj.label in ("Target", "DrugClass"):
+                mc = self.gc["mechanism"]
+                if obj.label == "Target":
+                    keep = lambda p: bool(p.edges[0].properties.get("is_moa"))
+                    paths, comp = self._pooled(s, subj, obj, rel_types=["TARGETS"], max_edges=1, keep=keep)
+                else:
+                    keep = lambda p: p.edges[0].properties.get("class_type") in set(mc["class_types"])
+                    paths, comp = self._pooled(s, subj, obj, rel_types=["IN_CLASS"], max_edges=1, keep=keep)
+                return self._claim(family, "drug_" + obj.label.lower(), subj, obj, paths, comp, scfg=self.mcfg)
+        return None
 
     def _names(self, refs: list[EntityRef]) -> dict:
         out = {}
