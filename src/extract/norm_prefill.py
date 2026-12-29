@@ -27,8 +27,11 @@ human-filled random sample has measured how often they are wrong.
       95% interval, split by flagged and unflagged, and the disagreements. Writes
       norm_compare.json.
 
-  python -m src.extract.norm_prefill promote --min-agreement X
-      only if the measured agreement is at least X (fixed before compare is run): writes
+  python -m src.extract.norm_prefill promote
+      only if the number of agreeing strings reaches the cut-off registered in
+      norm_check_draw.json before compare was run (min_agree of min_agree_of: 27 of 30,
+      set 2026-12-29). The cut-off is not a command-line option, so it cannot be moved
+      after the result is seen. Writes
       norm_id and norm_note into the sheet, from the human answer for sampled strings and
       from the suggestion for the rest, with filled_from = human_check or llm_prefill.
       Never overwrites a filled norm_id. Then run norm_sheet import.
@@ -179,6 +182,9 @@ def sample(n: int, seed: int, force: bool) -> None:
                     "norm_id": "", "norm_note": "", "lookup_command": r["lookup_command"],
                     "item_id": r["item_id"], "section": r["section"], "sentence": r["sentence"]})
     write_csv(CHECK, out, CHECK_COLUMNS)
+    old = ANN / "norm_check_draw.json"
+    if old.exists() and "min_agree" in json.loads(old.read_text(encoding="utf-8")):
+        raise SystemExit("a cut-off is registered for the current draw; redrawing would void it")
     meta = {"n": n, "seed": seed, "population": len(keys), "unit": "distinct (type, mention) string",
             "drawn_at": datetime.now().isoformat(timespec="seconds"), "keys": picked}
     (ANN / "norm_check_draw.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1),
@@ -240,11 +246,17 @@ def compare() -> None:
                  x["human"], x["suggested"])
 
 
-def promote(min_agreement: float) -> None:
+def promote() -> None:
+    draw = json.loads((ANN / "norm_check_draw.json").read_text(encoding="utf-8"))
+    if "min_agree" not in draw:
+        raise SystemExit("no cut-off registered in norm_check_draw.json")
     res = json.loads(COMPARE.read_text(encoding="utf-8"))
-    rate = res["overall"]["rate"]
-    if rate < min_agreement:
-        raise SystemExit(f"agreement {rate} is below {min_agreement}: normalise all strings by hand")
+    o, need = res["overall"], draw["min_agree"]
+    if o["n"] != draw["min_agree_of"]:
+        raise SystemExit(f"compared {o['n']} strings, but the cut-off is for {draw['min_agree_of']}")
+    if o["agree"] < need:
+        raise SystemExit(f"agreement {o['agree']}/{o['n']} is below the registered cut-off "
+                         f"{need}/{draw['min_agree_of']}: normalise all strings by hand")
     sugg = json.loads(SUGGESTIONS.read_text(encoding="utf-8"))
     human = {key(r["type"], r["mention"]): r
              for r in csv.DictReader(CHECK.open(encoding="utf-8-sig"))}
@@ -264,7 +276,7 @@ def promote(min_agreement: float) -> None:
             r["filled_from"] = "llm_prefill"
         n[r["filled_from"]] += 1
     write_csv(SHEET, rows, list(rows[0].keys()))
-    log.info("promoted (agreement %.3f >= %.3f): %s rows", rate, min_agreement, n)
+    log.info("promoted (agreement %d/%d, cut-off %d): %s rows", o["agree"], o["n"], need, n)
 
 
 def main() -> None:
@@ -277,8 +289,7 @@ def main() -> None:
     sp.add_argument("--seed", type=int, default=13)
     sp.add_argument("--force", action="store_true")
     sub.add_parser("compare")
-    pp = sub.add_parser("promote")
-    pp.add_argument("--min-agreement", type=float, required=True)
+    sub.add_parser("promote")
     a = ap.parse_args()
     if a.cmd == "suggest":
         suggest()
@@ -287,7 +298,7 @@ def main() -> None:
     elif a.cmd == "compare":
         compare()
     else:
-        promote(a.min_agreement)
+        promote()
 
 
 if __name__ == "__main__":
