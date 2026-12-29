@@ -165,3 +165,32 @@ intent:
     drug_object: 1
     class_object: 2
     single: 1
+
+# ---------------------------------------------------------------------------------------------------------
+# Step 5.5: graph retriever (src/retrieval/graph_retriever.py). Candidate claims for the linked nodes, scored
+# by the Phase 4 propagation (src/kg/scoring.score_paths, config/scoring.yaml, config/paths.yaml).
+graph:
+  min_intent_p: 0.2            # families retrieved: intents with p(i|q) at or above this
+  top_k: 20                    # claims per family for a one-entity question (highest S_graph first)
+  max_paths: 2000              # per claim; a capped enumeration is reported (complete = false)
+  score_tolerance: 1.0e-9      # a claim also in the Phase 4 table must re-score to the same S
+  # Question shapes Phase 4 did not score, as typed path patterns between the two entities. Every path
+  # must contain exactly one assertion edge. Lengths in edges.
+  patterns:
+    drug_class_interaction:    # drug A, class K (2 edges)
+      - "-[:IN_CLASS]->(:DrugClass)-[:INTERACTS_WITH]-"    # A's class interacts with K (class-level assertion)
+      - "-[:INTERACTS_WITH]-(:Drug)-[:IN_CLASS]->"         # A interacts with a member of K
+    class_class_interaction:   # class K1, class K2 (1 edge)
+      - "-[:INTERACTS_WITH]-"
+    class_reaction:            # class K, reaction R (2 edges)
+      - "<-[:IN_CLASS]-(:Drug)-[:CAUSES|REPORTED_WITH]->"
+    class_condition:           # class K, condition C (2 edges)
+      - "<-[:IN_CLASS]-(:Drug)-[:CONTRAINDICATED_IN]->"
+  # Mechanism family (new in Phase 5): what a drug does, from DrugCentral.
+  #   TARGETS edges with is_moa = true (the mechanism-of-action target; other TARGETS rows are binding or
+  #   activity records, e.g. omeprazole's CYP2C9 row) and IN_CLASS memberships of mechanism (MoA) and
+  #   established pharmacologic (EPC) classes. One edge per path; scored by the same score_paths.
+  mechanism:
+    targets_is_moa: true
+    class_types: [MoA, EPC]
+    assertion_types: [TARGETS, IN_CLASS]

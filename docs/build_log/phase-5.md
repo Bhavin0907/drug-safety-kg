@@ -142,9 +142,53 @@ A qualifier adds no hop. Interaction edges do not reach reaction nodes, and drug
 
 A question added before a further change, *Does warfarin cause bleeding?*, exposed a linking gap. The dictionary reads *bleeding* only as a DrugCentral condition, since the MedDRA term is *haemorrhage*, so the question tied between adverse reaction and contraindication. Following the principle of step 5.3, a dictionary span read as only one of reaction or condition now also receives the best SapBERT key of the other type (*bleeding* → *haemorrhage*, 0.92).
 
-The first version of that change reintroduced *pregnancy* as a reaction in *Is lisinopril safe during pregnancy?*. That is a reading the Phase 2 rule `pregnancy_not_outcome` removes deliberately, because there pregnancy names a population, not an outcome. A reading removed by a Phase 2 rule is now never restored, the same guarantee Phase 2's own normalisation gives, and a regression question checks it. After these changes, all 34 questions pass both the linking check and the intent and hop check. All weights and cue lists are provisional, and the development questions remain a debugging aid, not an evaluation.
+The first version of that change reintroduced *pregnancy* as a reaction in *Is lisinopril safe during pregnancy?*. That is a reading the Phase 2 rule `pregnancy_not_outcome` removes deliberately, because there pregnancy names a population, not an outcome. A reading removed by a Phase 2 rule is now never restored, the same guarantee Phase 2's own normalisation gives, and a regression question checks it.
+
+The episode illustrates a second silent failure mode, after the identifier mismatch of step 5.3: a deliberate exclusion undone by an unrelated fix. The change that restored *pregnancy* was written to add a missing reading to *bleeding* and had nothing to do with pregnancy. Nothing failed, and the restored reading would have entered every pregnancy question as a spurious adverse-reaction vote. It was noticed only by inspecting the links of an unrelated development question. Deliberate exclusions are therefore now protected by regression questions that assert the excluded reading stays absent (`forbid_links` in `config/dev_queries.yaml`). These run with every check, so a later change that undoes an exclusion fails visibly.
+
+After these changes, all 34 questions pass both the linking check and the intent and hop check. All weights and cue lists are provisional, and the development questions remain a debugging aid, not an evaluation.
 
 The intent distributions also show a systematic tilt. Most MedDRA terms in adverse-reaction questions (*diarrhea*, *myocardial infarction*, *rhabdomyolysis*) also name conditions, so these questions typically receive 0.75 adverse reaction and 0.25 contraindication rather than 1.0. This is intended: the residual mass reflects that the same term could, in another question, be a pre-existing condition. α(q) in step 5.6 takes the expectation over the distribution, so the residual affects the weight only through the difference between the intent priors.
+
+### Step 5.5: Graph retriever
+
+The graph retriever (`src/retrieval/graph_retriever.py`) turns the linked entities and the intent estimate into candidate claims. A claim is a triple of family, subject and object, for example (interaction, clopidogrel, omeprazole). Each claim carries:
+- its graph score S<sub>graph</sub>;
+- the de-duplicated evidence groups behind it, each with its representative path;
+- every edge of those paths, with its full provenance (`edge_id`, source, version, date, source reference) and confidence components;
+- h<sub>g</sub>, the number of edges in its shortest evidence path.
+
+No answer is generated. Families are retrieved for every intent with p(i | q) ≥ 0.2.
+
+**Scoring.** Every claim is scored by the Phase 4 function (`scoring.score_paths`): path confidence is the product of edge confidences, groups combine by noisy-OR, and each source is capped at its strongest assertion. Phase 4 and Phase 5 therefore cannot disagree on a score. This is checked: a claim that is also in the Phase 4 claim table must re-score to the same value from its live paths, or the run stops. Over the development questions, 161 claims were checked in this way, and all agree.
+
+**Question shapes.** Phase 4 scored drug–drug interactions, drug–reaction claims and drug–condition contraindications. The questions also take forms that Phase 4 did not score, so these are scored from typed path patterns set in the configuration, with the same function:
+- **drug–class interaction**, 2 edges. Either the drug's class interacts with the named class (a class-level assertion), or the drug interacts with a member of it.
+- **class–class interaction**, 1 edge.
+- **class–reaction and class–contraindication**, 2 edges: class ← member → reaction or condition.
+- **mechanism**, the new fourth family, 1 edge. These are DrugCentral `TARGETS` edges marked as mechanism of action (1,592 edges, 961 drugs), and memberships of mechanism-of-action and established pharmacologic classes. Other `TARGETS` rows are binding or activity records and are not mechanism evidence: omeprazole's CYP2C9 and CYP1A2 rows are excluded, while its proton-pump inhibition (`INHIBITOR`, c = 0.88) is kept.
+
+A one-entity question (*what does warfarin interact with*) returns that entity's 20 highest-scoring claims. A linked drug outside the graph returns no claims and is reported. A question shape not covered returns no claims and is reported too, as is a drug mention suppressed by a Phase 2 rule (*placebo*).
+
+**Nodes pooled into a claim.** When a drug-side span resolves to several nodes, the paths of all of them are pooled into one claim. For example, *MAO inhibitors* resolves to the FDA, MeSH and DrugCentral DDI classes: these are one concept in several vocabularies, and evidence de-duplication counts shared source records once. Reaction, condition and target nodes are never pooled, because two MedDRA terms are two claims. The first version pooled them. *raise blood pressure* then combined *blood pressure* and *blood pressure increased* in one noisy-OR, which would have let evidence for one term raise the score of the other.
+
+**Graph evidence strength E.** E is the expectation, over the intent distribution, of the best claim score in each retrieved family:
+
+  E = Σ<sub>f</sub> p(f | q) · E<sub>f</sub> / Σ<sub>f</sub> p(f | q),  where E<sub>f</sub> = max S<sub>graph</sub> over the claims of family f.
+
+Claims are ranked by p(f | q) · S<sub>graph</sub>, and the plain maximum is kept beside E. The first version used the plain maximum, and that let a minor reading of the question decide. DrugCentral contraindications all score 0.881, so in *Which drugs cause QT prolongation?* (0.75 adverse reaction, 0.25 contraindication) the top claims and E came from the contraindication family. Weighted by intent, the top claims are adverse reactions (vandetanib, 0.77; olanzapine, 0.76; amiodarone, 0.70), and E = 0.80 rather than 0.88.
+
+**Why α uses ĥ and not h<sub>g</sub>.** α(q) decides how the two channels are weighted. Its only structural input is ĥ, which is estimated from the question before retrieval. The graph's result enters α only through E, by design: E is the strength of the evidence found, the quantity the method adapts to, and the Phase 4 propagation already lowers it for longer paths. Feeding h<sub>g</sub> in as well would be circular: the structure of the graph's own result would raise the graph's weight. Because b<sub>h</sub> > 0, a drug pair connected only through classes (h<sub>g</sub> = 3) would receive more graph weight than a pair with a direct assertion, rewarding weaker evidence and counting the retrieval outcome twice. h<sub>g</sub> is therefore recorded as a diagnostic, and comparing ĥ with h<sub>g</sub> is the Phase 6 ablation that tests whether the estimate is adequate. On the development questions, h<sub>g</sub> never falls below ĥ. For the top claim, it equals ĥ in 32 of 34 questions (29 at one edge, 3 at two); the other two return no claims.
+
+**Observation: exact-node lookup misses near-synonymous concepts.** Three development questions find little or no graph evidence, although the graph holds the fact under a neighbouring concept:
+
+| Question | Linked node | Where the graph holds the fact |
+|---|---|---|
+| *Is metformin contraindicated in renal impairment?* | Condition *Renal impairment* | Contraindications *Kidney disease*, *Impaired renal function disorder*, *End stage renal disease* |
+| *Can patients with asthma take propranolol?* | Condition *Asthma* | Contraindications *Bronchospasm*, *Chronic bronchitis* |
+| *Does Tylenol cause liver damage?* | Reaction *hepatocellular damage* | Reactions *liver injury*, *acute hepatic failure*, *hepatic necrosis*, among others |
+
+This is the object-side counterpart of the vector channel's failure in step 5.2. Keying on identifiers cannot confuse omeprazole with esomeprazole, but MedDRA terms and DrugCentral concepts are fine-grained, and near-synonyms are separate nodes. A lookup keyed on one node therefore misses facts stored under its neighbour. For these questions E is low (0.13, 0 and 0), so α will shift weight to the label text, which states all three facts. The fusion does what it is meant to do here, but recall in the graph channel is lower than the graph's content allows.
 
 | Step | Script | Purpose |
 |---|---|---|
@@ -152,3 +196,4 @@ The intent distributions also show a systematic tilt. Most MedDRA terms in adver
 | 5.2 | `src/retrieval/dense_index.py`, `src/retrieval/bm25_index.py` | MedCPT passage embeddings; BM25 index |
 | 5.3 | `src/retrieval/link.py` | Query entity linking: dictionary, variant, fuzzy and SapBERT cascade; development queries in `config/dev_queries.yaml` |
 | 5.4 | `src/retrieval/intent.py` | Intent distribution (cue and entity-type votes, two-drug rule) and hop estimate in edges |
+| 5.5 | `src/retrieval/graph_retriever.py` | Candidate claims per family and question shape, scored by the Phase 4 propagation, with evidence paths, provenance, h_g and E |
