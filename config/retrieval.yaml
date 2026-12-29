@@ -194,3 +194,27 @@ graph:
     targets_is_moa: true
     class_types: [MoA, EPC]
     assertion_types: [TARGETS, IN_CLASS]
+  # Near-match claims (decision 2026-12-29). MedDRA terms and DrugCentral concepts are fine-grained, so a
+  # fact may sit under a neighbour of the linked node (metformin is contraindicated in "Kidney disease", not
+  # "Renal impairment"). For a drug-object question, the objects the subject drug ALREADY has edges to (of the
+  # family's edge types) are compared with the question's object phrase by SapBERT; the most similar ones at
+  # or above the threshold become claims marked near_match, with the similarity recorded.
+  #   - scored at the matched node's own Phase 4 confidence, unmodified: a SapBERT cosine is a similarity,
+  #     not a calibrated probability, and is never multiplied in (as in Phase 2, where a mention is never
+  #     forced onto its nearest term);
+  #   - excluded from E, so a similarity guess cannot raise the graph's weight in alpha;
+  #   - the threshold is varied in the Phase 5 sensitivity analysis (sensitivity.near_match_threshold).
+  near_match:
+    enabled: true
+    threshold: 0.80
+    max_per_question: 5
+    families: [adverse_reaction, contraindication]
+
+# ---------------------------------------------------------------------------------------------------------
+# Phase 5 sensitivity analysis (run in step 5.8). Parameters varied one at a time and jointly (fixed seed);
+# settings that break a hard constraint are REJECTED, not warned about (as the evidence ranking in Phase 4).
+sensitivity:
+  seed: 13
+  n_joint: 300
+  ranges:
+    near_match_threshold: [0.70, 0.90]     # graph.near_match.threshold (decision 2026-12-29)

@@ -31,7 +31,12 @@ graph.score_tolerance, or the run stops. A question shape not listed above retur
 h_g is a diagnostic: alpha(q) uses the estimate h_hat from the question (step 5.4), never h_g (phase-5.md).
 E, the graph evidence strength used by alpha, is the expectation over the intent distribution of the best
 S_graph per retrieved family, E = sum_f p(f|q) E_f / sum_f p(f|q) (0 if no claims); the plain maximum E_max
-is kept beside it. Claims are ranked by p(f|q) * S_graph. Reaction, condition and target nodes of one span
+is kept beside it. Claims are ranked by p(f|q) * S_graph.
+
+Near-match claims (graph.near_match): for a drug-object question, the objects the subject drug already has
+edges to are compared with the question's object phrase by SapBERT; up to max_per_question at or above the
+threshold become claims marked near_match, with the similarity recorded. They are scored at the matched
+node's own confidence, unmodified (a cosine is not a calibrated probability), and never enter E. Reaction, condition and target nodes of one span
 are separate claims (distinct terms); only drug-side nodes of one span are pooled (one class concept held in
 several vocabularies). A drug mention suppressed by a Phase 2 rule (e.g. placebo) is reported in status.
 
@@ -46,6 +51,7 @@ import json
 import time
 from dataclasses import asdict, dataclass, field
 
+import numpy as np
 import pandas as pd
 import yaml
 
@@ -94,6 +100,9 @@ class ClaimCandidate:
     in_phase4_table: bool
     groups: list[dict] = field(default_factory=list)
     intent_p: float = 0.0            # p(family | q)
+    match: str = "exact"             # exact | near_match
+    similarity: float | None = None  # near_match: SapBERT cosine between the question phrase and the node name
+    near_of: str | None = None       # near_match: the question phrase it stands in for
 
 
 @dataclass
@@ -126,8 +135,10 @@ def _group_dict(g: P.EvidenceGroup, gs: S.GroupScore) -> dict:
 
 
 class GraphRetriever:
-    def __init__(self, cfg: dict | None = None):
+    def __init__(self, cfg: dict | None = None, linker: Linker | None = None):
         self.cfg = cfg or load_config()
+        self.linker = linker             # its SapBERT model is used for near-match claims
+        self._name_vec: dict[str, "np.ndarray"] = {}     # in memory only (MedDRA names)
         self.gc = self.cfg["graph"]
         self.pcfg = P.load_config()
         self.scfg = S.load_scoring()
@@ -330,6 +341,55 @@ class GraphRetriever:
             status.append("unsupported_shape:mechanism:no_drug_or_target")
         return out
 
+    # ---- near-match claims ----
+    def _vectors(self, names: list[str]) -> np.ndarray:
+        model = self.linker._embedding()[0]
+        todo = [n for n in dict.fromkeys(names) if n not in self._name_vec]
+        if todo:
+            v = model.encode(todo, batch_size=256, normalize_embeddings=True, convert_to_numpy=True)
+            self._name_vec.update(zip(todo, v))
+        return np.vstack([self._name_vec[n] for n in names])
+
+    def _near(self, s, fams, side, objs, taken) -> list[ClaimCandidate]:
+        nm = self.gc["near_match"]
+        if not nm["enabled"] or self.linker is None:
+            return []
+        cands = []
+        for f in fams:
+            if f not in nm["families"]:
+                continue
+            types, olab = DIRECT_TYPES[f]
+            phrases = sorted({o.text for o in objs if o.label == olab and o.text})
+            for d in [r for r in side if r.label == "Drug"]:
+                for k in d.keys:
+                    q = (f"MATCH (:Drug {{rxcui: $k}})-[:{'|'.join(types)}]->(x:{olab}) "
+                         f"RETURN DISTINCT x.{P.KEYS[olab]} AS key, x.{P.NAMES[olab]} AS name ORDER BY key")
+                    nb = [r for r in s.run(q, k=k).data() if (f, k, r["key"]) not in taken and r["name"]]
+                    if not nb or not phrases:
+                        continue
+                    V = self._vectors([r["name"].lower() for r in nb])
+                    Q = self._vectors([p.lower() for p in phrases])
+                    sims = Q @ V.T
+                    for i, ph in enumerate(phrases):
+                        for j in np.where(sims[i] >= nm["threshold"])[0]:
+                            cands.append((round(float(sims[i, j]), 4), f, d, k, nb[j], ph))
+        cands.sort(key=lambda c: (-c[0], c[1], c[3], c[4]["key"]))
+        out, seen = [], set()
+        for sim, f, d, k, node, ph in cands:
+            if (f, k, node["key"]) in seen:
+                continue
+            seen.add((f, k, node["key"]))
+            types, olab = DIRECT_TYPES[f]
+            paths, comp = self._paths(s, P.NodeRef("Drug", k), P.NodeRef(olab, node["key"]), rel_types=types)
+            c = self._claim(f, "drug_object", EntityRef(d.text, "Drug", [k], d.names),
+                            EntityRef(None, olab, [node["key"]], [node["name"]]), paths, comp)
+            if c:
+                c.match, c.similarity, c.near_of = "near_match", sim, ph
+                out.append(c)
+            if len(out) >= nm["max_per_question"]:
+                break
+        return out
+
     # ---- main entry ----
     def retrieve(self, lq: LinkedQuery, est: IntentEstimate) -> GraphResult:
         t0 = time.time()
@@ -373,6 +433,8 @@ class GraphRetriever:
                     claims += self._direct(s, f, side, objs, status)
                 elif f == "mechanism":
                     claims += self._mechanism(s, side, objs, status)
+            taken = {(c.family, a, b) for c in claims for a in c.subject.keys for b in c.object.keys}
+            claims += self._near(s, fams, side, objs, taken)
         for c in claims:
             bad = [e["edge_id"] for g in c.groups for e in g["path"]["edges"] if any(e.get(k) is None for k in REQUIRED)
                    or e.get("confidence") is None]
@@ -386,7 +448,8 @@ class GraphRetriever:
         claims.sort(key=lambda c: (-c.intent_p * c.score, -c.score, c.family, c.subject.keys, c.object.keys))
         if not claims:
             status.append("no_claims")
-        efam = {f: max((c.score for c in claims if c.family == f), default=0.0) for f in fams}
+        exact = [c for c in claims if c.match == "exact"]        # near-match claims never enter E
+        efam = {f: max((c.score for c in exact if c.family == f), default=0.0) for f in fams}
         tot = sum(pf.values())
         E = sum(pf[f] * efam[f] for f in fams) / tot if tot else 0.0      # expectation over the intent distribution
         return GraphResult(lq.query, fams, claims, E, max(efam.values(), default=0.0), efam, est.hops,
@@ -418,10 +481,15 @@ def check(linker: Linker, gr: GraphRetriever, cfg: dict) -> dict:
                     "in_phase4_table": sum(c.in_phase4_table for c in r.claims),
                     "incomplete": sum(not c.complete for c in r.claims), "h_g_below_h_hat": len(below),
                     "top": [(c.family, c.shape, c.subject.names, c.object.names, round(c.score, 4), c.h_g,
-                             c.n_groups, sorted(c.per_source)) for c in r.claims[:5]]})
+                             c.n_groups, sorted(c.per_source)) for c in r.claims[:5]],
+                    "near_match": [(c.family, c.subject.names, c.near_of, c.object.names, c.similarity,
+                                    round(c.score, 4)) for c in r.claims if c.match == "near_match"]})
         log.info("%-4s %-60s E=%.3f (max %.3f) h_hat=%s h_g=%s claims=%d (%s) %.1fs%s", q["id"], q["text"][:60], r.E, r.E_max, r.h_hat,
                  r.h_g_top, len(r.claims), ",".join(r.families), r.seconds, f" | {r.status}" if r.status else "")
-        for c in r.claims[:3]:
+        for c in [c for c in r.claims if c.match == "near_match"]:
+            log.info("        near_match %-16s %s: %r -> %s (sim %.3f)  S=%.3f", c.family, c.subject.names[:1],
+                     c.near_of, c.object.names[:1], c.similarity, c.score)
+        for c in [c for c in r.claims if c.match == "exact"][:3]:
             log.info("        %-16s %-12s %s -> %s  p=%.2f S=%.3f h_g=%s groups=%d sources=%s", c.family, c.shape,
                      c.subject.names[:2], c.object.names[:2], c.intent_p, c.score, c.h_g, c.n_groups, sorted(c.per_source))
     summary = {"config_version": cfg["version"], "dev_queries_version": dev["version"], "queries": len(res),
@@ -447,7 +515,8 @@ def main() -> None:
     a = ap.parse_args()
     start_logging(log)
     cfg = load_config()
-    linker, gr = Linker(cfg), GraphRetriever(cfg)
+    linker = Linker(cfg)
+    gr = GraphRetriever(cfg, linker)
     try:
         if a.check:
             check(linker, gr, cfg)

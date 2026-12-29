@@ -190,6 +190,13 @@ Claims are ranked by p(f | q) · S<sub>graph</sub>, and the plain maximum is kep
 
 This is the object-side counterpart of the vector channel's failure in step 5.2. Keying on identifiers cannot confuse omeprazole with esomeprazole, but MedDRA terms and DrugCentral concepts are fine-grained, and near-synonyms are separate nodes. A lookup keyed on one node therefore misses facts stored under its neighbour. For these questions E is low (0.13, 0 and 0), so α will shift weight to the label text, which states all three facts. The fusion does what it is meant to do here, but recall in the graph channel is lower than the graph's content allows.
 
+**Near-match claims.** To recover these facts without letting a similarity guess act as evidence, the retriever adds near-match claims for drug–object questions. The objects that the subject drug *already has edges to* are compared with the question's object phrase by SapBERT, and up to five at a cosine of 0.80 or above become claims marked `near_match`, with the similarity recorded. Three rules keep them from posing as exact evidence:
+- They are scored at the matched node's own confidence, unmodified. A cosine similarity is not a calibrated probability, and multiplying it into the score would treat it as one. This follows Phase 2, where a mention is never forced onto its nearest term.
+- They are excluded from E, so they cannot raise the graph's weight in α.
+- The 0.80 threshold is a varied parameter of the Phase 5 sensitivity analysis.
+
+Restricting candidates to the drug's own neighbourhood means a near-match can only surface a fact the graph already holds about that drug. On the development questions this recovers metformin's contraindication in *Impaired renal function disorder* (similarity 0.91, S = 0.88) and acetaminophen's *Liver injury* (0.82, S = 0.61). It adds fair readings such as *raise blood pressure* → *Hypertension* (0.83) and *low blood sugar* → *Hypoglycaemia* (0.81). It also adds narrower or broader terms, which the marking keeps distinct from exact matches: *diarrhea* → *Diarrhoea haemorrhagic* (0.82, S = 0.03), *myocardial infarction* → *Infarction* (0.84). Propranolol with *asthma* gains no near-match: the graph records *Bronchospasm*, a different concept, which the threshold correctly keeps apart; this fact is left to the label text. E is unchanged by construction (metformin: 0.13).
+
 | Step | Script | Purpose |
 |---|---|---|
 | 5.1 | `src/retrieval/corpus.py` | Passage table from FDA label sentences, with provenance and links to graph nodes |
