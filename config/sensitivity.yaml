@@ -6,13 +6,17 @@
 # Keys are dotted paths into config/confidence.yaml; values are [low, high]. The baseline is the value
 # in config/confidence.yaml.
 
-version: sensitivity-2026-12-31.5   # .5: FDA-label certainty strengths; .4: centred on floor 0.7; .3: ranking on w_source x recency; .2: strengths, recency, cap
+version: sensitivity-2026-12-31.6   # .6: curated weights below 1 (upper bound 0.95); .5: FDA-label certainty strengths; .4: centred on floor 0.7; .3: ranking on w_source x recency; .2: strengths, recency, cap
 seed: 20261228
 
 parameters:
-  # source reliability: about +-0.2 around the baseline, both curated sources above FAERS (constraint below)
-  w_source.DrugCentral: [0.7, 1.0]
-  w_source.SIDER: [0.6, 1.0]
+  # source reliability: about +-0.2 around the baseline, both curated sources above FAERS (constraint below).
+  # Every range stays below 1 (decision 2026-12-31): a weight of 1 asserts a perfectly reliable source, and
+  # no edge or claim may be certain by design, not because a source's recency happens to be below 1.
+  # Upper bound 0.95, the highest weight in the model (FDA label): no curated source is drawn above the
+  # label tier's weight. sensitivity.py refuses a w_source range that reaches 1.
+  w_source.DrugCentral: [0.7, 0.95]
+  w_source.SIDER: [0.6, 0.95]
   w_source.FAERS: [0.2, 0.7]
   # flag penalties: from near-exclusion (0.1) to ignoring the flag (1.0)
   flag_penalties.REPORTED_WITH.term_flagged: [0.1, 1.0]

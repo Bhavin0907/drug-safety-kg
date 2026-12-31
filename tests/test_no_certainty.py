@@ -6,14 +6,14 @@ thousands of claims tied at 1.0 (confidence provisional-2026-12-29.5). A claim a
 further evidence could alter it, which no drug safety assertion warrants. confidence.py and scoring.py
 stop when they would produce such a value; these tests check the configuration and every stored output:
 
-  * config: every w_source is below 1, so with evidence strength, recency and factors at most 1 no edge
+  * config: every w_source is below 1, and so is every w_source range of the sensitivity analysis, so with evidence strength, recency and factors at most 1 no edge
     confidence can reach 1 (and noisy-OR over values below 1 stays below 1 in exact arithmetic);
   * graph: no stored edge confidence is 1.0;
   * claim tables: no claim score is 1.0, in either graph configuration (full, pre_label);
   * sensitivity: no admissible setting of the sensitivity analysis gives an edge or a claim at 1.0.
 
 The graph and data tests need Neo4j and the built outputs; set SKIP_NEO4J_TESTS=1 to skip them (the
-config test always runs). A missing output fails the test: run confidence.py, scoring.py and
+config tests always run). A missing output fails the test: run confidence.py, scoring.py and
 sensitivity.py (both configurations) first.
 """
 from __future__ import annotations
@@ -61,6 +61,16 @@ def test_every_source_weight_is_below_one():
     assert cfg["recency"]["floor"] <= 1
     assert max(values(cfg.get("flag_penalties", {}))) <= 1
     assert max(cfg["absence_evidence"][r]["factor"] for r in ("faers_no_disproportionality", "faers_exact_zero")) <= 1
+
+
+def test_every_sensitivity_weight_range_is_below_one():
+    # by design, not by recency: a sampled weight of 1 would assert a perfectly reliable source even where
+    # that source's recency happens to keep its edges below 1
+    scfg = yaml.safe_load((ROOT / "config" / "sensitivity.yaml").read_text(encoding="utf-8"))
+    ranges = {p: r for p, r in scfg["parameters"].items() if p.startswith("w_source.")}
+    assert ranges
+    certain = {p: r for p, r in ranges.items() if not max(r) < 1}
+    assert not certain, f"source weight ranges reaching 1: {certain}"
 
 
 def test_no_stored_edge_confidence_is_one():

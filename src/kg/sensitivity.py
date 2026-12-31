@@ -226,6 +226,9 @@ def admissible(scfg: dict, ccfg: dict, vals: dict, ages: dict[str, float]) -> bo
 def settings(scfg: dict, ccfg: dict, ages: dict[str, float]) -> list[dict]:
     rng = np.random.default_rng(scfg["seed"])
     params = scfg["parameters"]
+    certain = {p: r for p, r in params.items() if p.startswith("w_source.") and not max(r) < 1}
+    if certain:   # decision 2026-12-31: no source weight of 1, so no edge or claim can be certain by design
+        raise SystemExit(f"w_source ranges must stay below 1: {certain}")
     out = [{"kind": "baseline", "param": None, "values": {}}]
     for p, (lo, hi) in params.items():
         for v in np.linspace(lo, hi, scfg["one_at_a_time_points"]):
