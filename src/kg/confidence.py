@@ -184,6 +184,9 @@ def main() -> None:
     ab_types = set(cfg["absence_evidence"]["applies_to"])
     if "REPORTED_WITH" in ab_types:
         raise SystemExit("absence evidence cannot apply to REPORTED_WITH itself")
+    certain = {s: w for s, w in cfg["w_source"].items() if not float(w) < 1}
+    if certain:   # decision 2026-12-31: a weight of 1 asserts a perfectly reliable source
+        raise SystemExit(f"w_source must be below 1 for every source: {certain}")
     zeros = zero_pairs()
     ages = {}
     with driver() as d, d.session() as s:
@@ -231,6 +234,9 @@ def main() -> None:
                 df["absence_factor"] = absence_factor(df.absence_rule, cfg)
                 df["confidence"] = (df.w_source * df.evidence_strength * df.recency * df.flag_factor
                                     * df.absence_factor)
+                if not (df.confidence < 1).all():
+                    raise SystemExit(f"{rel} {src}: {int((df.confidence >= 1).sum())} edges with confidence 1.0 "
+                                     "(no edge may be certain)")
                 df["confidence_params"] = cfg["version"]
                 q = (f"UNWIND $rows AS r MATCH ()-[e:{rel} {{edge_id: r.edge_id}}]->() "
                      "SET e.w_source = r.w_source, e.evidence_strength = r.evidence_strength, "
@@ -251,7 +257,12 @@ def main() -> None:
                          age.iloc[0], df.evidence_rule.value_counts().head(8).to_dict(), c.median(), c.quantile(.1),
                          c.quantile(.9), c.min(), c.max())
         left = s.run("MATCH ()-[e]->() WHERE e.confidence IS NULL RETURN count(e) AS n").single()["n"]
+        top = s.run("MATCH ()-[e]->() WHERE e.confidence IS NOT NULL "
+                    "RETURN max(e.confidence) AS m, count(CASE WHEN e.confidence >= 1 THEN 1 END) AS n").single()
     log.info("edges without confidence after the run: %d", left)
+    log.info("largest stored edge confidence %.6f; edges at 1.0: %d", top["m"], top["n"])
+    if top["n"]:
+        raise SystemExit(f"{top['n']} stored edges with confidence 1.0 (no edge may be certain)")
     eff = effective_weights(cfg, ages)
     bad = ranking_violations(cfg, ages)
     log.info("effective source weights (w_source x recency): %s", {s: round(v, 4) for s, v in eff.items()})

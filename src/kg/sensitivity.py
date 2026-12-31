@@ -319,8 +319,11 @@ def main() -> None:
         c = model.conf(cfg)
         row = ({"setting": i, "kind": st["kind"], "param": st["param"], "admissible": st["admissible"]}
                | {f"value:{p}": v for p, v in st["values"].items()})
+        row["max_edge_confidence"] = float(c.max())
         for f, t in tables.items():
             sc = t.score(c)
+            row[f"{f}:max_score"] = float(sc.max())
+            row[f"{f}:tied_at_max_score"] = int((sc == sc.max()).sum())
             for m, v in compare(base[f], sc, ks).items():
                 row[f"{f}:{m}"] = v
             if st["kind"] in ("baseline", "joint"):
@@ -343,6 +346,14 @@ def main() -> None:
     metrics = ["spearman"] + [f"jaccard@{k}" for k in ks]
     oat = R[(R.kind == "one_at_a_time") & R.admissible]
     rep["baseline_admissible"] = bool(R.admissible.iloc[0])
+    # decision 2026-12-31: no edge confidence and no claim score may be 1.0, at baseline or any admissible setting
+    RA_ = R[R.admissible]
+    rep["certainty"] = {"max_edge_confidence": float(RA_.max_edge_confidence.max()),
+                        "settings_with_an_edge_at_1": int((RA_.max_edge_confidence >= 1).sum()),
+                        **{f"{f}:max_score": float(RA_[f"{f}:max_score"].max()) for f in tables},
+                        **{f"{f}:settings_with_a_claim_at_1": int((RA_[f"{f}:max_score"] >= 1).sum()) for f in tables},
+                        **{f"{f}:tied_at_max_score_baseline": int(R[f"{f}:tied_at_max_score"].iloc[0]) for f in tables}}
+    log.info("certainty over %d admissible settings: %s", len(RA_), rep["certainty"])
     rep["one_at_a_time_admissible"] = {p: f"{int(g.admissible.sum())} / {len(g)}"
                                        for p, g in R[R.kind == "one_at_a_time"].groupby("param", sort=False)}
     for p in scfg["parameters"]:

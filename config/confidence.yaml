@@ -6,16 +6,23 @@
 # writes w_source, evidence_strength, recency and confidence as separate properties on every edge, so
 # changing a value here and re-running that script updates the graph without reloading any data.
 
-version: provisional-2026-12-29.5   # .5: FDA-label rules (Phase 2 step 2.8); .4: recency floor 0.7; .3: exact zeros need E >= 3; .2: flags, absence (4.7)
+version: provisional-2026-12-31.6   # .6: FDA-label weight 0.95, no certainty; .5: FDA-label rules (Phase 2 step 2.8); .4: recency floor 0.7; .3: exact zeros need E >= 3; .2: flags, absence (4.7)
 # .5 adds rules for FDA-label edges only and changes no value for any other source. It is applied with
 # `python -m src.kg.confidence --source "FDA label"`, so curated and FAERS edges keep the values (and
 # confidence_params .4) recorded in the pre-label snapshot (docs/kg/snapshots/pre_label_edges.json).
 # Source weights and the factors below stay PROVISIONAL (decision 2026-12-28): they are not calibrated;
 # src/kg/sensitivity.py varies them over the ranges in config/sensitivity.yaml instead.
 
+# .6 (decision 2026-12-31) changes only the FDA-label weight, from 1.0 to 0.95, and is applied with
+# `--source "FDA label"` like .5.
+
 # Reliability of the source as a whole (CLAUDE.md evidence ranking: FDA label > curated > FAERS signal).
+# Every weight is strictly below 1 (decision 2026-12-31): a weight of 1 asserts that the source is perfectly
+# reliable, so one definite statement from it would be certainty, and noisy-OR leaves certainty unchanged
+# by any further evidence. No edge confidence and no claim score may equal 1.0; confidence.py and
+# scoring.py stop if one does, and tests/test_no_certainty.py checks the stored values.
 w_source:
-  "FDA label": 1.0      # reserved for Phase 2 label-derived edges
+  "FDA label": 0.95     # was 1.0 (.5); highest tier, but not certainty
   DrugCentral: 0.9
   SIDER: 0.8
   FAERS: 0.5

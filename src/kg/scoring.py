@@ -374,6 +374,8 @@ def main() -> None:
     # check 2: noisy-OR bounds; a single group scores its path confidence; no-dedup never scores lower
     for name, df in [("interaction", inter)] + [(f, scored(tables[f], conf)) for f in DIRECT]:
         assert ((df.score >= df.best_path - 1e-12) & (df.score <= 1)).all()
+        if not (df.score < 1).all():   # decision 2026-12-31: no claim may be certain
+            raise SystemExit(f"{name}: {int((df.score >= 1).sum())} claims score 1.0 (no claim may be certain)")
         one = df.groups == 1
         assert np.allclose(df.score[one], df.best_path[one], atol=1e-12)
         assert (df.score_no_dedup >= df.score - 1e-12).all()
@@ -386,6 +388,8 @@ def main() -> None:
                "noisy_or_above_best_path": int((pos.score > pos.best_path + 1e-12).sum()),
                "score_quantiles": {q: round(float(pos.score.quantile(q)), 4) for q in [.1, .5, .9, .99]},
                "max_score": round(float(df.score.max()), 4),
+               "max_score_exact": float(df.score.max()),
+               "claims_tied_at_max_score": int((df.score == df.score.max()).sum()),
                "claims_inflated_without_dedup": int(inflated.sum()),
                "max_inflation_without_dedup": round(float((df.score_no_dedup - df.score).max()), 4),
                "claims_lowered_by_source_cap": int(capped.sum()),
@@ -401,6 +405,8 @@ def main() -> None:
                  "would score higher (max +%.4f)", name, len(df), len(pos), len(multi), fam["noisy_or_above_best_path"],
                  *[pos.score.quantile(q) for q in [.1, .5, .9]], df.score.max(), inflated.sum(),
                  fam["max_inflation_without_dedup"])
+        log.info("%s: largest score %r, held by %d claims", name, fam["max_score_exact"],
+                 fam["claims_tied_at_max_score"])
         if capped.any():
             k = {}
             for n in (20, 100, 1000):
