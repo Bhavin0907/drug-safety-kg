@@ -24,6 +24,7 @@ Negated relations are loaded with polarity = "negated"; every claim reader exclu
 (src/kg/common.py affirmed(), tests/test_negation_guard.py).
 
 Re-runnable: each (type, "FDA label") is deleted and re-created; nodes and other sources are untouched.
+After a load run, in order: term_filter.py --label-contraindications, then confidence.py --source "FDA label".
 Counts go to docs/kg/label_load_counts.json (committed) and logs/kg_load_label.log.
 """
 from __future__ import annotations
@@ -189,8 +190,10 @@ def main() -> None:
                 g = g.drop(columns=["ddi_type", "significance", "label_rxcui"])
             if rel == "CONTRAINDICATED_IN":
                 # flags of config/confidence.yaml flag_penalties; both are DrugCentral data-quality checks
-                g["combination_carryover"] = False      # combination-label relations are not loaded at all
-                g["indication_overlap"] = False         # not computed for label edges (open item)
+                g["combination_carryover"] = False      # by construction: combination-label relations are not loaded
+                # indication_overlap stays unset until term_filter.py --label-contraindications has run, so an
+                # unrun check cannot pass for a negative one (confidence.py stops on an unset flag)
+                g["indication_overlap_status"] = "not_checked"
             lists_ok(g, f"{rel} {la}->{lb}")
             n = write(s, EDGE_Q.format(la=la, ka=KEYS[la], lb=lb, kb=KEYS[lb], rel=rel), g, log, f"{rel} {la}->{lb}")
             for pol, k in g.polarity.value_counts().items():

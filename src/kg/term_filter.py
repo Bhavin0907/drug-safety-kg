@@ -12,6 +12,11 @@ Contraindications: the indication rule is also applied to DrugCentral CONTRAINDI
 whose condition is also an indication of the same drug (same Condition node, or the same name) gets
 indication_overlap = true and indication_overlap_detail (condition_id:tier:route); every other
 DrugCentral contraindication gets indication_overlap = false.
+With --label-contraindications only FDA-label CONTRAINDICATED_IN edges (Phase 2 step 2.8) are checked, by the
+same rule against the same DrugCentral indications; nothing else is touched. They are loaded with
+indication_overlap unset and indication_overlap_status = "not_checked", so an unrun check is never read as a
+negative one (confidence.py stops on an unset flag); this mode sets the flag and status = "checked".
+Report: kg/term_filter_label.json.
 
 Every REPORTED_WITH edge gets term_flagged (bool), term_flags (rule names), term_flag_detail and
 term_filter_version; Reaction nodes get term_categories. Counts, statistics and confidence are not
@@ -62,6 +67,10 @@ RETURN x.edge_id AS edge_id, d.name AS drug, c.name AS condition,
 """
 CONTRA_RESET_Q = ("MATCH ()-[x:CONTRAINDICATED_IN {source: 'DrugCentral'}]->() SET x.indication_overlap = false, "
                   "x.indication_overlap_detail = [], x.term_filter_version = $v")
+LABEL_CONTRA_Q = CONTRA_Q.replace("CONTRAINDICATED_IN {source: 'DrugCentral'}", "CONTRAINDICATED_IN {source: 'FDA label'}")
+LABEL_CONTRA_RESET_Q = ("MATCH ()-[x:CONTRAINDICATED_IN {source: 'FDA label'}]->() SET x.indication_overlap = false, "
+                        "x.indication_overlap_detail = [], x.indication_overlap_status = 'checked', "
+                        "x.term_filter_version = $v")
 CONTRA_EDGE_Q = ("UNWIND $rows AS r MATCH ()-[x:CONTRAINDICATED_IN {edge_id: r.edge_id}]->() "
                  "SET x.indication_overlap = true, x.indication_overlap_detail = r.detail")
 TOP_Q = """
@@ -83,11 +92,44 @@ def categories(terms: pd.DataFrame, cfg: dict) -> dict[str, list[str]]:
     return dict(out)
 
 
+def label_contraindications(v: str) -> None:
+    """The contraindication indication-overlap rule on FDA-label CONTRAINDICATED_IN edges only."""
+    with driver() as d, d.session() as s:
+        before = s.run("MATCH ()-[x:CONTRAINDICATED_IN {source: 'FDA label'}]->() RETURN x.indication_overlap_status AS st, "
+                       "count(*) AS n").data()
+        co = pd.DataFrame([dict(r) for r in s.run(LABEL_CONTRA_Q)], columns=["edge_id", "drug", "condition", "detail"])
+        s.run(LABEL_CONTRA_RESET_Q, v=v).consume()
+        cg = co.groupby("edge_id").agg(detail=("detail", lambda x: sorted(set(x)))).reset_index()
+        write(s, CONTRA_EDGE_Q, cg, log, "FDA label CONTRAINDICATED_IN indication_overlap")
+        after = s.run("MATCH ()-[x:CONTRAINDICATED_IN {source: 'FDA label'}]->() RETURN count(x) AS n, "
+                      "sum(CASE WHEN x.indication_overlap THEN 1 ELSE 0 END) AS f, "
+                      "count(x.indication_overlap) AS set, "
+                      "sum(CASE WHEN x.indication_overlap_status = 'checked' THEN 1 ELSE 0 END) AS checked").single()
+    if after["set"] != after["n"] or after["checked"] != after["n"]:
+        raise SystemExit(f"indication_overlap not set on every label contraindication: {dict(after)}")
+    log.info("FDA label CONTRAINDICATED_IN edges %d (status before: %s); indication_overlap %d (%d drugs)",
+             after["n"], {r["st"]: r["n"] for r in before}, after["f"], co.drug.nunique())
+    for r in co.drop_duplicates().itertuples():
+        log.info("  %s | %s | %s", r.drug, r.condition, r.detail)
+    (KG / "term_filter_label.json").write_text(json.dumps(
+        {"version": v, "edges": after["n"], "indication_overlap": after["f"], "drugs": int(co.drug.nunique()),
+         "status_before": {str(r["st"]): r["n"] for r in before}, "rows": co.drop_duplicates().to_dict("records")},
+        indent=2, default=str), encoding="utf-8")
+
+
 def main() -> None:
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--label-contraindications", action="store_true",
+                    help="only check FDA-label CONTRAINDICATED_IN edges (Phase 2 step 2.8)")
+    args = ap.parse_args()
     start_logging(log)
     cfg = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
     v = cfg["version"]
     log.info("config %s (%s)", CONFIG.name, v)
+    if args.label_contraindications:
+        label_contraindications(v)
+        return
     report: dict = {"version": v}
     with driver() as d, d.session() as s:
         terms = pd.DataFrame([dict(r) for r in s.run(
