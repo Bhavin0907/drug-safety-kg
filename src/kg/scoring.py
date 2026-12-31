@@ -407,15 +407,16 @@ def main() -> None:
                 a, b = topset(df.score.to_numpy(), n), topset(df.score_no_cap.to_numpy(), n)
                 k[n] = {"jaccard_with_vs_without_cap": round(len(np.intersect1d(a, b)) / len(np.union1d(a, b)), 4),
                         "set_size_with_cap": len(a), "set_size_without_cap": len(b)}
+            kind = "shapes" if "shapes" in df else "sources"     # interaction claims have shapes, direct ones sources
             a100 = df.iloc[topset(df.score.to_numpy(), 100)]
             b100 = df.iloc[topset(df.score_no_cap.to_numpy(), 100)]
             fam["source_cap_top_k"] = k
             fam["top100_composition"] = {
                 "with_cap": {"claims": len(a100), "groups": a100.groups.value_counts().sort_index().to_dict(),
-                             "shapes": a100.shapes.value_counts().to_dict(),
+                             kind: a100[kind].value_counts().to_dict(),
                              "min_score": round(float(a100.score.min()), 4)},
                 "without_cap": {"claims": len(b100), "groups": b100.groups.value_counts().sort_index().to_dict(),
-                                "shapes": b100.shapes.value_counts().to_dict(),
+                                kind: b100[kind].value_counts().to_dict(),
                                 "min_score": round(float(b100.score_no_cap.min()), 4)}}
             log.info("%s: per-source cap lowers %d claims (max -%.4f); top-k with vs without the cap: %s", name,
                      capped.sum(), fam["max_lowering_by_source_cap"], k)

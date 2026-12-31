@@ -338,8 +338,8 @@ def check(b: ContextBuilder) -> dict:
     text_of = dict(zip(corpus.passage_id, corpus.text))
     with open(DEV_QUERIES, encoding="utf-8") as f:
         dev = yaml.safe_load(f)
-    examples = tagged(EXAMPLES)
-    examples.mkdir(parents=True, exist_ok=True)
+    ex_dir = tagged(EXAMPLES)
+    ex_dir.mkdir(parents=True, exist_ok=True)
     examples = {"L01", "L11", "I09", "L08"}
     res, problems, markers = [], [], {}
     for q in dev["queries"]:
@@ -380,9 +380,9 @@ def check(b: ContextBuilder) -> dict:
         log.info("%-4s claims=%2d edges=%3d passages=%2d markers=%s deterministic=%s %.1f KB", q["id"],
                  len(p1["claims"]), len(edges), len(passages), mk, det, res[-1]["json_bytes"] / 1024)
         if q["id"] in examples:
-            with open(examples / f"{q['id']}.json", "w", encoding="utf-8") as f:
+            with open(ex_dir / f"{q['id']}.json", "w", encoding="utf-8") as f:
                 json.dump(p1, f, indent=1, default=str)
-            with open(examples / f"{q['id']}.txt", "w", encoding="utf-8") as f:
+            with open(ex_dir / f"{q['id']}.txt", "w", encoding="utf-8") as f:
                 f.write(txt + "\n")
     summary = {"config_version": b.cfg["version"], "stamp": b.stamp, "queries": len(res), "problems": problems,
                "markers_by_type": markers, "deterministic": all(r["deterministic"] for r in res),
