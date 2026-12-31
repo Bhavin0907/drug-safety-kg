@@ -43,7 +43,7 @@ import yaml
 
 from src.ingest.common import REPO_ROOT, get_logger, start_logging
 from src.kg import paths as P
-from src.kg.common import affirmed
+from src.kg.common import claim_edge, tagged
 from src.retrieval.bm25_index import load_index
 from src.retrieval.common import RETRIEVAL, load_config
 from src.retrieval.hybrid import Hybrid
@@ -79,7 +79,7 @@ def indication_query() -> str:
     """Affirmed INDICATED_FOR edges between drugs $a and conditions $b (for the indicated-and-contraindicated
     conflict); module-level so tests/test_negation_guard.py can run it."""
     return (f"MATCH (d:Drug)-[r:INDICATED_FOR]->(c:Condition) WHERE d.{P.KEYS['Drug']} IN $a "
-            f"AND c.{P.KEYS['Condition']} IN $b AND {affirmed('r')} RETURN r.edge_id AS edge_id, r.source AS source, "
+            f"AND c.{P.KEYS['Condition']} IN $b AND {claim_edge('r')} RETURN r.edge_id AS edge_id, r.source AS source, "
             "r.source_ref AS source_ref, r.methods AS methods, r.evidence_tier AS evidence_tier, "
             "r.confidence AS confidence ORDER BY edge_id")
 
@@ -338,7 +338,8 @@ def check(b: ContextBuilder) -> dict:
     text_of = dict(zip(corpus.passage_id, corpus.text))
     with open(DEV_QUERIES, encoding="utf-8") as f:
         dev = yaml.safe_load(f)
-    EXAMPLES.mkdir(parents=True, exist_ok=True)
+    examples = tagged(EXAMPLES)
+    examples.mkdir(parents=True, exist_ok=True)
     examples = {"L01", "L11", "I09", "L08"}
     res, problems, markers = [], [], {}
     for q in dev["queries"]:
@@ -379,14 +380,14 @@ def check(b: ContextBuilder) -> dict:
         log.info("%-4s claims=%2d edges=%3d passages=%2d markers=%s deterministic=%s %.1f KB", q["id"],
                  len(p1["claims"]), len(edges), len(passages), mk, det, res[-1]["json_bytes"] / 1024)
         if q["id"] in examples:
-            with open(EXAMPLES / f"{q['id']}.json", "w", encoding="utf-8") as f:
+            with open(examples / f"{q['id']}.json", "w", encoding="utf-8") as f:
                 json.dump(p1, f, indent=1, default=str)
-            with open(EXAMPLES / f"{q['id']}.txt", "w", encoding="utf-8") as f:
+            with open(examples / f"{q['id']}.txt", "w", encoding="utf-8") as f:
                 f.write(txt + "\n")
     summary = {"config_version": b.cfg["version"], "stamp": b.stamp, "queries": len(res), "problems": problems,
                "markers_by_type": markers, "deterministic": all(r["deterministic"] for r in res),
                "results": res}
-    with open(RETRIEVAL / "context_check.json", "w", encoding="utf-8") as f:
+    with open(tagged(RETRIEVAL / "context_check.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, default=str)
     log.info("context packages: %d questions; problems %d; deterministic %s; markers %s", len(res),
              len(problems), summary["deterministic"], markers)
@@ -403,6 +404,8 @@ def main() -> None:
     ap.add_argument("--fixed", action="store_true", help="fixed-weight baseline instead of alpha(q)")
     a = ap.parse_args()
     start_logging(log)
+    from src.kg.common import configuration as _gc, excluded_sources as _ex
+    log.info("graph configuration %s (excluded sources %s)", _gc(), _ex())
     b = ContextBuilder()
     try:
         if a.check:

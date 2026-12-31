@@ -43,7 +43,7 @@ from src.ingest.common import REPO_ROOT, get_logger, start_logging
 from src.kg import confidence as C
 from src.kg import paths as P
 from src.kg import scoring as S
-from src.kg.common import KG, affirmed, driver
+from src.kg.common import KG, claim_edge, configuration, driver, tagged
 
 log = get_logger("kg_sensitivity")
 CONFIG = REPO_ROOT / "config" / "sensitivity.yaml"
@@ -69,8 +69,8 @@ def load_edges(session, ccfg: dict, eidx: dict[str, int]) -> pd.DataFrame:
         if t in ab_types:
             opt = "OPTIONAL MATCH (x)-[f:REPORTED_WITH]->(y) "
             cols += ["x.rxcui AS rxcui", "y.pt_key AS pt_key", "f.a AS faers_a", "f.ic AS faers_ic"]
-        # same edge universe as scoring.EDGES_Q: negated label edges excluded (polarity guard)
-        df = pd.DataFrame(session.run(f"MATCH (x)-[e:{t}]->(y) WHERE {affirmed('e')} {opt}RETURN {', '.join(cols)}").data())
+        # same edge universe as scoring.EDGES_Q: claim edges only (src/kg/common.py claim_edge)
+        df = pd.DataFrame(session.run(f"MATCH (x)-[e:{t}]->(y) WHERE {claim_edge('e')} {opt}RETURN {', '.join(cols)}").data())
         if t in ab_types:
             df = df.merge(C.zero_pairs(), on=["rxcui", "pt_key"], how="left")
         for f in flags:
@@ -256,6 +256,8 @@ def settings(scfg: dict, ccfg: dict, ages: dict[str, float]) -> list[dict]:
 
 def main() -> None:
     start_logging(log)
+    from src.kg.common import configuration as _gc, excluded_sources as _ex
+    log.info("graph configuration %s (excluded sources %s)", _gc(), _ex())
     scfg = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
     ccfg = yaml.safe_load(C.CONFIG.read_text(encoding="utf-8"))
     pcfg = P.load_config()
@@ -273,7 +275,7 @@ def main() -> None:
     log.info("check: recomputed baseline c(e) vs stored confidence, max |diff| = %.2e", diff)
     if diff > 1e-9:
         raise SystemExit("recomputed c(e) differs from the stored confidence: re-run confidence.py")
-    stored = pd.read_parquet(KG / "claim_scores.parquet")
+    stored = pd.read_parquet(tagged(KG / "claim_scores.parquet"))
     base = {f: t.score(c0) for f, t in tables.items()}
     for f, t in tables.items():
         m = t.claims[["a_key", "b_key"]].assign(x=base[f]).merge(stored[stored.family == f], on=["a_key", "b_key"])
@@ -332,7 +334,7 @@ def main() -> None:
         if (i + 1) % 25 == 0 or i + 1 == len(all_settings):
             log.info("  %d / %d settings (%.0fs)", i + 1, len(all_settings), time.time() - t0)
     R = pd.DataFrame(rows)
-    R.to_parquet(KG / "sensitivity_settings.parquet", index=False)
+    R.to_parquet(tagged(KG / "sensitivity_settings.parquet"), index=False)
 
     # ---------------- summaries
     rep = {"config": scfg, "confidence_params": ccfg["version"], "paths_config": pcfg["version"],
@@ -398,8 +400,9 @@ def main() -> None:
                          v["baseline_effect@100"], *v["effect@100_range"], v["baseline_spearman"], *v["spearman_range"])
             log.info("    ablation order by effect at baseline %s; same order in %s settings",
                      a["baseline_order_by_effect"], a["settings_with_baseline_order"])
-    (KG / "sensitivity.json").write_text(json.dumps(rep, indent=2, default=str), encoding="utf-8")
-    log.info("wrote %s and %s", KG / "sensitivity.json", KG / "sensitivity_settings.parquet")
+    tagged(KG / "sensitivity.json").write_text(json.dumps(rep, indent=2, default=str), encoding="utf-8")
+    log.info("wrote %s and %s (graph configuration %s)", tagged(KG / "sensitivity.json"),
+             tagged(KG / "sensitivity_settings.parquet"), configuration())
 
 
 if __name__ == "__main__":

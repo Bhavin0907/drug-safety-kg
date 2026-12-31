@@ -42,7 +42,7 @@ import yaml
 
 from src.ingest.common import REPO_ROOT, get_logger, start_logging
 from src.kg import paths as P
-from src.kg.common import KG, affirmed, driver
+from src.kg.common import KG, claim_edge, configuration, driver, excluded_sources, tagged
 
 log = get_logger("kg_scoring")
 SCORING = REPO_ROOT / "config" / "scoring.yaml"
@@ -193,20 +193,22 @@ class ClaimTable:
         return np.diff(np.append(self.g.cs_claim_start, len(self.g.cs_start)))
 
 
-# polarity guard (src/kg/common.py): negated label edges are neither in the edge universe nor claims
-EDGES_Q = """
-MATCH ()-[e:{t}]->() WHERE """ + affirmed("e") + """
-RETURN e.edge_id AS edge_id, type(e) AS type, e.source AS source, e.confidence AS confidence
-"""
-DIRECT_Q = """
-MATCH (d:Drug)-[e:{types}]->(r:{label}) WHERE """ + affirmed("e") + """
-RETURN d.rxcui AS a_key, d.name AS a_name, toString(r.{key}) AS b_key, r.{name} AS b_name, e.edge_id AS edge_id,
-       e.source AS source
-"""
+# claim-edge guard (src/kg/common.py): negated label edges, and edges of sources outside the active graph
+# configuration, are neither in the edge universe nor claims
+def edges_q(t: str) -> str:
+    return (f"MATCH ()-[e:{t}]->() WHERE {claim_edge('e')} "
+            "RETURN e.edge_id AS edge_id, type(e) AS type, e.source AS source, e.confidence AS confidence")
+
+
+def direct_q(types: str, label: str, key: str, name: str) -> str:
+    return (f"MATCH (d:Drug)-[e:{types}]->(r:{label}) WHERE {claim_edge('e')} "
+            f"RETURN d.rxcui AS a_key, d.name AS a_name, toString(r.{key}) AS b_key, r.{name} AS b_name, "
+            "e.edge_id AS edge_id, e.source AS source")
+
 
 
 def edge_universe(session, types: list[str]) -> pd.DataFrame:
-    df = pd.concat([pd.DataFrame(session.run(EDGES_Q.format(t=t)).data()) for t in types], ignore_index=True)
+    df = pd.concat([pd.DataFrame(session.run(edges_q(t)).data()) for t in types], ignore_index=True)
     if df.edge_id.duplicated().any():
         raise ValueError("duplicate edge_id across types")
     return df
@@ -244,7 +246,7 @@ def direct_table(session, family: str, cfg: dict, scfg: dict, eidx: dict[str, in
     paths.dedup order for 1-edge paths)."""
     types, label, key, name = DIRECT[family]
     ev = cfg["evidence_identity"]
-    q = DIRECT_Q.format(types="|".join(types), label=label, key=key, name=name)
+    q = direct_q("|".join(types), label, key, name)
     df = pd.DataFrame(session.run(q).data()).sort_values(["a_key", "b_key", "edge_id"])
     df["ident"] = df.edge_id
     for t in types:
@@ -314,6 +316,8 @@ def top(df: pd.DataFrame, n: int = 20) -> list[dict]:
 
 def main() -> None:
     start_logging(log)
+    from src.kg.common import configuration as _gc, excluded_sources as _ex
+    log.info("graph configuration %s (excluded sources %s)", _gc(), _ex())
     cfg, scfg = P.load_config(), load_scoring()
     log.info("scoring config %s: per-source cap %s; assertion types %s", scfg["version"], scfg["per_source_cap"],
              scfg["assertion_types"])
@@ -324,8 +328,10 @@ def main() -> None:
             raise SystemExit("edges without confidence: run confidence.py")
         out, rep = [], {"paths_config": cfg["version"], "scoring_config": scfg, "confidence_params": None,
                         "families": {}}
-        rep["confidence_params"] = s.run("MATCH ()-[e:INTERACTS_WITH]->() RETURN e.confidence_params AS v LIMIT 1"
-                                         ).single()["v"]
+        rep["graph_configuration"] = {"name": configuration(), "excluded_sources": excluded_sources()}
+        rep["confidence_params"] = {r["s"]: r["v"] for r in s.run(
+            f"MATCH ()-[e]->() WHERE {claim_edge('e')} AND e.confidence_params IS NOT NULL "
+            "RETURN e.source AS s, collect(DISTINCT e.confidence_params) AS v ORDER BY s")}
 
         # check 1: graph-wide scores equal the single-claim scorer on named pairs (and a seeded sample)
         inter = scored(tables["interaction"], conf)
@@ -419,9 +425,9 @@ def main() -> None:
             log.info("    %.4f  best path %.4f  groups %d  %s  %s", t["score"], t["best_path"], t["groups"], t["claim"],
                      t.get("shapes", t.get("sources")))
         out.append(df)
-    pd.concat(out, ignore_index=True).to_parquet(KG / "claim_scores.parquet", index=False)
-    (KG / "scoring.json").write_text(json.dumps(rep, indent=2, default=str), encoding="utf-8")
-    log.info("wrote %s and %s", KG / "claim_scores.parquet", KG / "scoring.json")
+    pd.concat(out, ignore_index=True).to_parquet(tagged(KG / "claim_scores.parquet"), index=False)
+    tagged(KG / "scoring.json").write_text(json.dumps(rep, indent=2, default=str), encoding="utf-8")
+    log.info("wrote %s and %s", tagged(KG / "claim_scores.parquet"), tagged(KG / "scoring.json"))
 
 
 if __name__ == "__main__":

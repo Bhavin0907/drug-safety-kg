@@ -35,6 +35,7 @@ import yaml
 from scipy.stats import spearmanr
 
 from src.ingest.common import get_logger, start_logging
+from src.kg.common import configuration, tagged
 from src.retrieval.common import RETRIEVAL, load_config
 from src.retrieval.hybrid import Hybrid, alpha, flat_params, holds
 from src.retrieval.link import DEV_QUERIES
@@ -120,8 +121,8 @@ def run(cfg: dict) -> dict:
     base_t = cfg["graph"]["near_match"]["threshold"]
     if base_t not in grid:
         grid = sorted(set(grid) | {base_t})
-    if CACHE.exists():
-        with open(CACHE, encoding="utf-8") as f:
+    if tagged(CACHE).exists():
+        with open(tagged(CACHE), encoding="utf-8") as f:
             cached = json.load(f)
         ok = cached.get("config_version") == cfg["version"] and cached.get("grid") == grid and \
             cached.get("links") == cfg["vector"]["links"]
@@ -131,7 +132,7 @@ def run(cfg: dict) -> dict:
         cands = cached["candidates"]
     else:
         cands = candidates(copy.deepcopy(cfg), grid)
-        with open(CACHE, "w", encoding="utf-8") as f:
+        with open(tagged(CACHE), "w", encoding="utf-8") as f:
             json.dump({"config_version": cfg["version"], "grid": grid, "links": cfg["vector"]["links"],
                        "candidates": cands}, f)
     a0 = cfg["alpha"]
@@ -199,7 +200,7 @@ def run(cfg: dict) -> dict:
            "rejected_by_constraint": rejected, "joint_summary": js, "fixed_weight_vs_adaptive": fixed,
            "parameter_vs_top5_spearman": infl, "one_at_a_time": oat, "one_at_a_time_rejected": rejected_oat,
            "joint": joint, "seconds": round(time.time() - t0, 1)}
-    with open(OUT, "w", encoding="utf-8") as f:
+    with open(tagged(OUT), "w", encoding="utf-8") as f:
         json.dump(out, f, indent=2, default=str)
     return out
 
@@ -207,6 +208,8 @@ def run(cfg: dict) -> dict:
 def main() -> None:
     argparse.ArgumentParser().parse_args()
     start_logging(log)
+    from src.kg.common import configuration as _gc, excluded_sources as _ex
+    log.info("graph configuration %s (excluded sources %s)", _gc(), _ex())
     run(load_config())
 
 

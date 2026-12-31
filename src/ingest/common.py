@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -22,12 +23,16 @@ def get_logger(name: str) -> logging.Logger:
 
 
 def start_logging(logger: logging.Logger) -> None:
-    """Log to stdout and to logs/<name>.log (overwritten on each run of the script)."""
+    """Log to stdout and to logs/<name>.log (overwritten on each run of the script). Under a graph configuration
+    other than "full" (environment variable KG_CONFIGURATION, src/kg/common.py) the file is
+    logs/<name>_<configuration>.log, so runs of the two configurations keep separate logs."""
     LOGS.mkdir(exist_ok=True)
     logger.handlers.clear()
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+    conf = os.environ.get("KG_CONFIGURATION", "full")
+    name = logger.name if conf == "full" else f"{logger.name}_{conf}"
     for h in (logging.StreamHandler(sys.stdout),
-              logging.FileHandler(LOGS / f"{logger.name}.log", mode="w", encoding="utf-8")):
+              logging.FileHandler(LOGS / f"{name}.log", mode="w", encoding="utf-8")):
         h.setFormatter(fmt)
         logger.addHandler(h)
 

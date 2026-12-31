@@ -48,7 +48,7 @@ from neo4j import Query
 from neo4j.exceptions import ClientError
 
 from src.ingest.common import REPO_ROOT, get_logger, start_logging
-from src.kg.common import AFFIRMED_PATH, KG, driver
+from src.kg.common import KG, claim_path, driver
 
 log = get_logger("kg_paths")
 CONFIG = REPO_ROOT / "config" / "paths.yaml"
@@ -265,11 +265,12 @@ def interaction_shapes(cfg: dict, include_disabled: bool = False) -> list[Shape]
     return shapes
 
 
-# Every path query ends with _RETURN; its WHERE keeps only paths without a negated edge (polarity guard,
-# src/kg/common.py): a negated label edge is never part of a positive path.
+# Every path query ends with _RETURN, formatted with guard=claim_path(): its WHERE keeps only paths whose every
+# edge is a claim edge (src/kg/common.py): no negated label edge, and no edge of a source outside the active
+# graph configuration.
 _RETURN = """
 WHERE size(coll.distinct(nodes(p))) = length(p) + 1 - size([r IN relationships(p) WHERE startNode(r) = endNode(r)])
-  AND """ + AFFIRMED_PATH + """ {extra}
+  AND {guard} {extra}
 RETURN [n IN nodes(p) | {{labels: labels(n), props: properties(n)}}] AS nodes,
        [i IN range(0, length(p) - 1) |
           {{type: type(relationships(p)[i]), props: properties(relationships(p)[i]),
@@ -344,7 +345,7 @@ def enumerate_paths(session, start: NodeRef, end: NodeRef, *, max_edges: int = 3
             out.queries.append(QueryReport(spec, 0, True, False, 0.0))
             continue
         try:
-            recs = list(session.run(Query(head + match + _RETURN.format(extra="", limit="LIMIT $limit"),
+            recs = list(session.run(Query(head + match + _RETURN.format(guard=claim_path(), extra="", limit="LIMIT $limit"),
                                           timeout=timeout_s), a=start.key, b=end.key, limit=budget + 1))
             timed_out = False
         except ClientError as e:
@@ -379,7 +380,7 @@ def enumerate_all(session, pattern: str, label: str = "Drug") -> dict[tuple[str,
     """
     frag, _, _, _ = parse_pattern(pattern)
     q = (f"MATCH p = (a:{label}){frag}(b:{label})"
-         + _RETURN.format(extra=f"AND a.{KEYS[label]} < b.{KEYS[label]}", limit=""))
+         + _RETURN.format(guard=claim_path(), extra=f"AND a.{KEYS[label]} < b.{KEYS[label]}", limit=""))
     out = defaultdict(list)
     for r in session.run(q):
         p = _path(r, pattern)

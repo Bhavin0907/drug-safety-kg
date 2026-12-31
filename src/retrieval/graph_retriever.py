@@ -58,7 +58,7 @@ import yaml
 from src.ingest.common import get_logger, start_logging
 from src.kg import paths as P
 from src.kg import scoring as S
-from src.kg.common import KG, affirmed, driver
+from src.kg.common import KG, claim_edge, configuration, driver, tagged
 from src.retrieval.common import RETRIEVAL, load_config
 from src.retrieval.intent import IntentEstimate, entities, estimate
 from src.retrieval.link import DEV_QUERIES, Linker, LinkedQuery
@@ -145,7 +145,7 @@ class GraphRetriever:
         self.pcfg = P.load_config()
         self.scfg = S.load_scoring()
         self.mcfg = dict(self.scfg, assertion_types=self.gc["mechanism"]["assertion_types"])
-        t = pd.read_parquet(KG / "claim_scores.parquet", columns=["family", "a_key", "a_name", "b_key", "b_name",
+        t = pd.read_parquet(tagged(KG / "claim_scores.parquet"), columns=["family", "a_key", "a_name", "b_key", "b_name",
                                                                     "score"])
         self.table = {f: g.drop(columns="family") for f, g in t.groupby("family")}
         self.table_index = {f: {(a, b): s for a, b, s in zip(g.a_key, g.b_key, g.score)} for f, g in self.table.items()}
@@ -302,7 +302,7 @@ class GraphRetriever:
         for d in drugs:
             for k in d.keys:
                 rows = s.run("MATCH (:Drug {rxcui: $k})-[t:TARGETS {is_moa: true}]->(x:Target) "
-                             f"WHERE {affirmed('t')} RETURN DISTINCT x.target_id AS key, x.name AS name ORDER BY key", k=k).data()
+                             f"WHERE {claim_edge('t')} RETURN DISTINCT x.target_id AS key, x.name AS name ORDER BY key", k=k).data()
                 if targets:
                     tk = {t for o in targets for t in o.keys}
                     rows = [r for r in rows if r["key"] in tk]
@@ -317,7 +317,7 @@ class GraphRetriever:
                 if targets:
                     continue
                 rows = s.run("MATCH (:Drug {rxcui: $k})-[i:IN_CLASS]->(x:DrugClass) WHERE i.class_type IN $t "
-                             f"AND {affirmed('i')} RETURN DISTINCT x.class_id AS key, x.name AS name ORDER BY key", k=k,
+                             f"AND {claim_edge('i')} RETURN DISTINCT x.class_id AS key, x.name AS name ORDER BY key", k=k,
                              t=sorted(with_types)).data()
                 for r in rows:
                     o = EntityRef(None, "DrugClass", [r["key"]], [r["name"]])
@@ -331,7 +331,7 @@ class GraphRetriever:
         if not drugs and targets:
             for o in targets:
                 rows = s.run("MATCH (d:Drug)-[m:TARGETS {is_moa: true}]->(:Target {target_id: $t}) "
-                             f"WHERE {affirmed('m')} RETURN DISTINCT d.rxcui AS key, d.name AS name ORDER BY key", t=o.keys[0]).data()
+                             f"WHERE {claim_edge('m')} RETURN DISTINCT d.rxcui AS key, d.name AS name ORDER BY key", t=o.keys[0]).data()
                 for r in rows[: self.gc["top_k"]]:
                     paths, comp = self._paths(s, P.NodeRef("Drug", r["key"]), P.NodeRef("Target", o.keys[0]),
                                               rel_types=["TARGETS"], keep=moa)
@@ -495,8 +495,8 @@ class GraphRetriever:
 
 
 def near_query(types: list[str], olab: str) -> str:
-    """Objects one affirmed edge of the given types away from a drug ($k), for near matching."""
-    return (f"MATCH (:Drug {{rxcui: $k}})-[e:{'|'.join(types)}]->(x:{olab}) WHERE {affirmed('e')} "
+    """Objects one claim edge of the given types away from a drug ($k), for near matching."""
+    return (f"MATCH (:Drug {{rxcui: $k}})-[e:{'|'.join(types)}]->(x:{olab}) WHERE {claim_edge('e')} "
             f"RETURN DISTINCT x.{P.KEYS[olab]} AS key, x.{P.NAMES[olab]} AS name ORDER BY key")
 
 
@@ -534,7 +534,7 @@ def check(linker: Linker, gr: GraphRetriever, cfg: dict) -> dict:
                "claims_h_g_below_h_hat": sum(r["h_g_below_h_hat"] for r in res),
                "h_hat_vs_h_g_top": pd.Series([f"{r['h_hat']}->{r['h_g_top']}" for r in res]).value_counts().to_dict(),
                "results": res}
-    with open(RETRIEVAL / "graph_check.json", "w", encoding="utf-8") as f:
+    with open(tagged(RETRIEVAL / "graph_check.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, default=str)
     log.info("questions with claims %d / %d; claims re-scored against Phase 4 %d (all agree); incomplete %d; "
              "h_g < h_hat %d; h_hat -> h_g(top) %s", summary["with_claims"], len(res),
@@ -549,6 +549,8 @@ def main() -> None:
     ap.add_argument("--check", action="store_true")
     a = ap.parse_args()
     start_logging(log)
+    from src.kg.common import configuration as _gc, excluded_sources as _ex
+    log.info("graph configuration %s (excluded sources %s)", _gc(), _ex())
     cfg = load_config()
     linker = Linker(cfg)
     gr = GraphRetriever(cfg, linker)

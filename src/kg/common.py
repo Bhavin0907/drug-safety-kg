@@ -26,17 +26,62 @@ EVIDENCE_CLASS = {"SIDER": "curated", "DrugCentral": "curated", "FAERS": "dispro
                   "FDA label": "regulatory_label"}
 
 
-# Polarity guard (Phase 2 step 2.8). FDA-label edges carry polarity = "affirmed" or "negated"; a negated
-# edge records that a label DENIES the relation ("no interaction was observed"). It must never be read as
-# an assertion. Every query that reads relationships as claims (paths, claim tables, retrieval, context)
-# applies one of these conditions; edges without the property (all other sources) are affirmed.
-# tests/test_negation_guard.py checks that every such query uses them and that negated edges stay out.
+# Claim-edge guard (Phase 2 step 2.8; Phase 6 graph configurations). Every query that reads relationships as
+# claims (paths, claim tables, retrieval, context) applies claim_edge() or claim_path(); it admits an edge when
+#   1. it is not a negated statement: FDA-label edges carry polarity = "affirmed" or "negated", and a negated
+#      edge records that a label DENIES the relation ("no interaction was observed"), so it must never be read
+#      as an assertion (edges of other sources have no polarity and count as affirmed); and
+#   2. its source is in the active graph configuration (below).
+# tests/test_negation_guard.py checks that every such query uses them and that excluded edges stay out.
+#
+# Graph configurations (Phase 6 compares them). "full" is the live graph. "pre_label" leaves out every
+# FDA-label edge, which is the graph of docs/kg/snapshots/pre_label_edges.json (src/kg/snapshot.py verify
+# checks that it still reproduces the manifest). Select with the environment variable KG_CONFIGURATION or
+# set_configuration() before running a step; outputs of configuration-dependent steps are written to
+# tagged() paths, so the two configurations never overwrite each other.
+GRAPH_CONFIGURATIONS = {"full": [], "pre_label": ["FDA label"]}     # name -> excluded sources
+_configuration = os.environ.get("KG_CONFIGURATION", "full")
+
+
+def set_configuration(name: str) -> None:
+    global _configuration
+    if name not in GRAPH_CONFIGURATIONS:
+        raise SystemExit(f"unknown graph configuration {name!r}; one of {sorted(GRAPH_CONFIGURATIONS)}")
+    _configuration = name
+
+
+def configuration() -> str:
+    if _configuration not in GRAPH_CONFIGURATIONS:
+        raise SystemExit(f"KG_CONFIGURATION={_configuration!r}: one of {sorted(GRAPH_CONFIGURATIONS)}")
+    return _configuration
+
+
+def excluded_sources() -> list[str]:
+    return list(GRAPH_CONFIGURATIONS[configuration()])
+
+
+def tagged(path):
+    """Output path for the active configuration: unchanged for "full", name_<configuration>.ext otherwise."""
+    c = configuration()
+    return path if c == "full" else path.with_name(f"{path.stem}_{c}{path.suffix}")
+
+
 def affirmed(var: str) -> str:
-    """Cypher condition: relationship `var` is not a negated statement."""
+    """Cypher condition: relationship `var` is not a negated statement (polarity only; readers use claim_edge)."""
     return f"coalesce({var}.polarity, 'affirmed') <> 'negated'"
 
 
-AFFIRMED_PATH = "all(r_ IN relationships(p) WHERE coalesce(r_.polarity, 'affirmed') <> 'negated')"
+def claim_edge(var: str) -> str:
+    """Cypher condition: relationship `var` may be read as a claim in the active graph configuration."""
+    ex = excluded_sources()
+    src = "" if not ex else " AND NOT coalesce({v}.source, '') IN [{l}]".format(
+        v=var, l=", ".join("'" + x.replace("'", "\\'") + "'" for x in ex))
+    return affirmed(var) + src
+
+
+def claim_path(p: str = "p") -> str:
+    """Cypher condition: every relationship of path `p` may be read as a claim."""
+    return f"all(r_ IN relationships({p}) WHERE {claim_edge('r_')})"
 
 
 def driver():

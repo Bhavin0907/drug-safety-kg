@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 
 from src.ingest.common import PROCESSED, get_logger, start_logging
-from src.kg.common import driver
+from src.kg.common import driver, tagged
 from src.retrieval.common import LINKS, PASSAGES, RETRIEVAL, load_config
 
 log = get_logger("retrieval_coverage")
@@ -82,7 +82,7 @@ def corpus(cfg: dict) -> dict:
 
 
 def questions() -> dict:
-    with open(RETRIEVAL / "hybrid_check_relinked.json", encoding="utf-8") as f:
+    with open(tagged(RETRIEVAL / "hybrid_check_relinked.json"), encoding="utf-8") as f:
         hy = json.load(f)
     with open(RETRIEVAL / "intent_check.json", encoding="utf-8") as f:
         ic = json.load(f)
@@ -108,7 +108,7 @@ def questions() -> dict:
                                            "min": min(v), "max": max(v)} for k, v in sorted(by_int.items())}
     out["alpha_by_h_hat"] = {k: {"n": len(v), "mean": round(float(np.mean(v)), 3), "min": min(v), "max": max(v)}
                              for k, v in sorted(by_h.items())}
-    gc = RETRIEVAL / "graph_check.json"
+    gc = tagged(RETRIEVAL / "graph_check.json")
     if gc.exists():
         with open(gc, encoding="utf-8") as f:
             g = json.load(f)
@@ -120,7 +120,7 @@ def determinism() -> dict:
     from src.retrieval.context import ContextBuilder, _digest
     import yaml
     from src.retrieval.link import DEV_QUERIES
-    with open(RETRIEVAL / "context_check.json", encoding="utf-8") as f:
+    with open(tagged(RETRIEVAL / "context_check.json"), encoding="utf-8") as f:
         prev = {r["id"]: r["digest"] for r in json.load(f)["results"]}
     with open(DEV_QUERIES, encoding="utf-8") as f:
         dev = yaml.safe_load(f)
@@ -143,6 +143,8 @@ def main() -> None:
     ap.add_argument("--no-determinism", action="store_true")
     a = ap.parse_args()
     start_logging(log)
+    from src.kg.common import configuration as _gc, excluded_sources as _ex
+    log.info("graph configuration %s (excluded sources %s)", _gc(), _ex())
     cfg = load_config()
     out = {"config_version": cfg["version"], "corpus": corpus(cfg), "development_questions": questions()}
     log.info("corpus coverage: %s", json.dumps(out["corpus"], default=str))
@@ -150,7 +152,7 @@ def main() -> None:
     if not a.no_determinism:
         out["determinism"] = determinism()
         log.info("determinism across processes: %s", out["determinism"])
-    with open(OUT, "w", encoding="utf-8") as f:
+    with open(tagged(OUT), "w", encoding="utf-8") as f:
         json.dump(out, f, indent=2, default=str)
 
 

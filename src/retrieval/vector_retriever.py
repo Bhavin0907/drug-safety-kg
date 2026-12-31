@@ -205,7 +205,9 @@ def calibrate(cfg: dict) -> dict:
     bc = cfg["vector"]["background"]
     with open(META, encoding="utf-8") as f:
         meta = json.load(f)
-    c = pd.read_parquet(KG / "claim_scores.parquet", columns=["family", "a_name", "b_name", "score"])
+    # the background is the S_vector scale: built from the pre-label claim table and held fixed across graph
+    # configurations, so that Phase 6 compares the configurations on one scale
+    c = pd.read_parquet(KG / "claim_scores_pre_label.parquet", columns=["family", "a_name", "b_name", "score"])
     c = c[c.score > 0]
     qs = []
     for fam, tpl in bc["templates"].items():

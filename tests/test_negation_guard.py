@@ -1,9 +1,12 @@
-"""Polarity guard (Phase 2 step 2.8): a negated FDA-label edge must never be read as a positive assertion.
+"""Claim-edge guard (Phase 2 step 2.8; Phase 6 graph configurations).
+
+A negated FDA-label edge must never be read as a positive assertion, and an edge whose source the active
+graph configuration leaves out (KG_CONFIGURATION=pre_label: every FDA-label edge) must never be read at all.
 
 FDA-label edges carry polarity = "affirmed" or "negated". A negated edge records that a label DENIES the
 relation (for example "no clinically significant interaction was observed"). Phase 4 scoring, Phase 5
 graph retrieval and the context package read edges as claims, so each of them must exclude negated edges.
-The guard is src.kg.common.affirmed() / AFFIRMED_PATH; this file makes sure it stays in place.
+The guard is src.kg.common.claim_edge() / claim_path(); this file makes sure it stays in place.
 
 Three kinds of test:
   * static: every Cypher query in src/ that matches a relationship pattern is either guarded or on an
@@ -12,6 +15,8 @@ Three kinds of test:
   * behavioural: inside a transaction that is always rolled back, test nodes are joined by negated
     edges and affirmed control edges; the real query functions must return the controls and never
     the negated edges. A "mutation" check shows the fixture would catch a missing guard.
+  * configuration: under pre_label the same fixture's FDA-label edges all disappear and a non-label
+    control edge stays.
   * post-load: every negated FDA-label edge in the graph is absent from the path queries between its
     own endpoints (skipped while no label edges are loaded).
 
@@ -29,19 +34,21 @@ import pytest
 
 from src.kg import paths as P
 from src.kg import scoring as S
-from src.kg.common import AFFIRMED_PATH, affirmed
+from src.kg import common as K
+from src.kg.common import claim_edge, claim_path
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 
-GUARD_NAMES = {"affirmed", "AFFIRMED_PATH", "_RETURN"}     # _RETURN embeds AFFIRMED_PATH (tested below)
+GUARD_NAMES = {"claim_edge", "claim_path"}     # affirmed() alone is not enough: it ignores the configuration
 CYPHER_REL = re.compile(r"\bMATCH\b[\s\S]*<?-\[")
 
 # Modules that only write or maintain properties on edges of a named source, or count/verify edges.
 # None of them returns edges as claims to scoring, retrieval or the context package.
 WRITER_MODULES = {
     "src/kg/combination_filter.py": "sets combination_carryover on DrugCentral CONTRAINDICATED_IN edges",
-    "src/kg/term_filter.py": "sets term flags on FAERS REPORTED_WITH and DrugCentral CONTRAINDICATED_IN edges",
+    "src/kg/term_filter.py": "sets term flags on FAERS REPORTED_WITH edges and indication_overlap on "
+                             "DrugCentral and FDA-label CONTRAINDICATED_IN edges",
     "src/kg/report_cluster.py": "sets report-cluster flags on FAERS REPORTED_WITH edges",
     "src/kg/shrinkage.py": "writes IC shrinkage statistics on FAERS REPORTED_WITH edges",
     "src/kg/faers_evidence.py": "loads and counts FAERS REPORTED_WITH edges",
@@ -55,12 +62,10 @@ WRITER_MODULES = {
 }
 # Individual unguarded query strings in reader modules: (module, distinctive text) -> reason.
 ALLOWED_QUERIES = {
-    ("src/kg/paths.py", "MATCH p = (a){frag}(b)"): "fragment; enumerate_paths always appends _RETURN",
-    ("src/kg/paths.py", "MATCH p = (a)-[:{alt}*{k}]-(b)"): "fragment; enumerate_paths always appends _RETURN",
+    ("src/kg/paths.py", "MATCH p = (a){frag}(b)"): "fragment; enumerate_paths always appends _RETURN with claim_path()",
+    ("src/kg/paths.py", "MATCH p = (a)-[:{alt}*{k}]-(b)"): "fragment; enumerate_paths always appends _RETURN with claim_path()",
     ("src/kg/sensitivity.py", "OPTIONAL MATCH (x)-[f:REPORTED_WITH]->(y)"):
         "absence-evidence join onto the guarded edge e; FAERS REPORTED_WITH edges carry no polarity",
-    ("src/kg/scoring.py", "RETURN e.confidence_params AS v LIMIT 1"):
-        "reads the confidence parameter record for the report; not a claim",
 }
 
 
@@ -117,8 +122,8 @@ def unguarded_queries() -> list[tuple[str, int, str]]:
 
 def test_every_relationship_query_is_guarded():
     bad = unguarded_queries()
-    assert not bad, ("relationship queries without the polarity guard (use src.kg.common.affirmed or "
-                     "AFFIRMED_PATH, or add an allowlist entry with a reason):\n"
+    assert not bad, ("relationship queries without the claim-edge guard (use src.kg.common.claim_edge or "
+                     "claim_path, or add an allowlist entry with a reason):\n"
                      + "\n".join(f"  {m}:{n}: {t}" for m, n, t in bad))
 
 
@@ -134,18 +139,29 @@ def test_static_check_catches_an_unguarded_reader(tmp_path, monkeypatch):
     pkg = tmp_path / "src"
     pkg.mkdir()
     (pkg / "reader.py").write_text('Q = "MATCH (d:Drug)-[e:CAUSES]->(r:Reaction) RETURN e"\n'
-                                   'G = "MATCH (d:Drug)-[e:CAUSES]->(r:Reaction) WHERE " + affirmed("e")\n',
+                                   'G = "MATCH (d:Drug)-[e:CAUSES]->(r:Reaction) WHERE " + claim_edge("e")\n'
+                                   'A = "MATCH (d:Drug)-[e:CAUSES]->(r:Reaction) WHERE " + affirmed("e")\n',
                                    encoding="utf-8")
     monkeypatch.setitem(globals(), "SRC", pkg)
     monkeypatch.setitem(globals(), "ROOT", tmp_path)
     bad = unguarded_queries()
-    assert [(m, n) for m, n, _ in bad] == [("src/reader.py", 1)]
+    assert [(m, n) for m, n, _ in bad] == [("src/reader.py", 1), ("src/reader.py", 3)]   # polarity-only is not enough
 
 
 def test_guard_conditions():
-    assert affirmed("e") == "coalesce(e.polarity, 'affirmed') <> 'negated'"
-    assert "'negated'" in AFFIRMED_PATH and "relationships(p)" in AFFIRMED_PATH
-    assert AFFIRMED_PATH in P._RETURN
+    assert K.configuration() == "full", "run the suite with KG_CONFIGURATION unset or full"
+    assert claim_edge("e") == "coalesce(e.polarity, 'affirmed') <> 'negated'"
+    assert claim_path() == "all(r_ IN relationships(p) WHERE coalesce(r_.polarity, 'affirmed') <> 'negated')"
+    assert "{guard}" in P._RETURN
+    try:
+        K.set_configuration("pre_label")
+        assert claim_edge("e").endswith("AND NOT coalesce(e.source, '') IN ['FDA label']")
+        assert claim_edge("r_") in claim_path()
+        assert K.tagged(Path("x/claim_scores.parquet")).name == "claim_scores_pre_label.parquet"
+    finally:
+        K.set_configuration("full")
+    assert K.tagged(Path("x/claim_scores.parquet")).name == "claim_scores.parquet"
+    assert K.GRAPH_CONFIGURATIONS["pre_label"] == ["FDA label"]      # the snapshot's excluded source
 
 
 # ---------------------------------------------------------------------------------------- behavioural ------
@@ -192,6 +208,12 @@ CREATE (a:Drug {rxcui: 'TEST:A', name: 'test drug a'}), (b:Drug {rxcui: 'TEST:B'
        (k1)-[:INTERACTS_WITH $p {edge_id: 'TEST:CDDI:neg', polarity: 'negated'}]->(k2),
        (k1)-[:INTERACTS_WITH $p {edge_id: 'TEST:CDDI:aff', polarity: 'affirmed'}]->(k3)
 """
+# a non-label control edge: kept under every configuration
+SIDER_CONTROL = ("MATCH (c:Drug {rxcui: 'TEST:C'}), (ra:Reaction {pt_key: 'test:affirmed'}) "
+                 "CREATE (c)-[:CAUSES {edge_id: 'TEST:CAUSES:sider', source: 'SIDER', source_version: 'TEST', "
+                 "source_date: '2015-10-21'}]->(ra)")
+LABEL_TEST_EDGES = {"TEST:CAUSES:aff", "TEST:CI:aff", "TEST:IF:aff", "TEST:DDI:aff", "TEST:CDDI:aff"} | {
+    "TEST:CAUSES:neg", "TEST:CI:neg", "TEST:IF:neg", "TEST:DDI:neg", "TEST:CDDI:neg"}
 # Cypher has no "map literal plus parameter" syntax in CREATE; the fixture is expanded in Python instead.
 NEGATED = {"TEST:CAUSES:neg", "TEST:CI:neg", "TEST:IF:neg", "TEST:DDI:neg", "TEST:CDDI:neg"}
 CLASS_PATTERN = "-[:IN_CLASS]->(:DrugClass)-[:INTERACTS_WITH]-(:DrugClass)<-[:IN_CLASS]-"
@@ -209,6 +231,7 @@ def tx():
         t = s.begin_transaction()
         try:
             t.run(_fixture_query()).consume()
+            t.run(SIDER_CONTROL).consume()
             yield TxSession(t)
         finally:
             t.rollback()                     # nothing is ever committed
@@ -261,16 +284,16 @@ def test_scoring_edge_universe_excludes_negated(tx):
 @pytest.mark.parametrize("family,types", [("adverse_reaction", "CAUSES"), ("contraindication", "CONTRAINDICATED_IN")])
 def test_scoring_direct_claims_exclude_negated(tx, family, types):
     _, label, key, name = S.DIRECT[family]
-    rows = tx.run(S.DIRECT_Q.format(types=types, label=label, key=key, name=name)).data()
+    rows = tx.run(S.direct_q(types, label, key, name)).data()
     ids = {r["edge_id"] for r in rows if r["edge_id"].startswith("TEST:")}
-    want = {"adverse_reaction": {"TEST:CAUSES:aff"}, "contraindication": {"TEST:CI:aff"}}[family]
+    want = {"adverse_reaction": {"TEST:CAUSES:aff", "TEST:CAUSES:sider"}, "contraindication": {"TEST:CI:aff"}}[family]
     assert ids == want
 
 
 def test_mutation_unguarded_query_would_leak(tx):
     """The fixture catches a missing guard: the same query without it returns the negated edge."""
     _, label, key, name = S.DIRECT["contraindication"]
-    q = S.DIRECT_Q.format(types="CONTRAINDICATED_IN", label=label, key=key, name=name).replace(affirmed("e"), "true")
+    q = S.direct_q("CONTRAINDICATED_IN", label, key, name).replace(claim_edge("e"), "true")
     ids = {r["edge_id"] for r in tx.run(q).data() if r["edge_id"].startswith("TEST:")}
     assert "TEST:CI:neg" in ids
 
@@ -290,6 +313,35 @@ def test_context_indication_conflict_excludes_negated(tx):
     from src.retrieval.context import indication_query
     rows = tx.run(indication_query(), a=["TEST:A", "TEST:B"], b=["test:cond"]).data()
     assert {r["edge_id"] for r in rows} == {"TEST:IF:aff"}
+
+
+# -------------------------------------------------------------------------------------- configurations -----
+
+def test_pre_label_configuration_excludes_every_label_edge(tx):
+    """Under pre_label no FDA-label edge reaches any reader; the SIDER control edge still does."""
+    from src.retrieval.context import indication_query
+    from src.retrieval.graph_retriever import near_query
+    a, c = P.NodeRef("Drug", "TEST:A"), P.NodeRef("Drug", "TEST:C")
+    ra = P.NodeRef("Reaction", "test:affirmed")
+    try:
+        K.set_configuration("pre_label")
+        ids = set(S.edge_universe(tx, ["CAUSES", "CONTRAINDICATED_IN", "INDICATED_FOR", "INTERACTS_WITH"]).edge_id)
+        assert not (ids & LABEL_TEST_EDGES) and "TEST:CAUSES:sider" in ids
+        assert not P.enumerate_paths(tx, a, ra, rel_types=["CAUSES"], max_edges=1).paths
+        assert _edge_ids(P.enumerate_paths(tx, c, ra, rel_types=["CAUSES"], max_edges=1)) == {"TEST:CAUSES:sider"}
+        assert not P.enumerate_paths(tx, a, c, max_edges=3).paths
+        assert not P.interaction_paths(tx, a, c, P.load_config()).paths
+        assert ("TEST:A", "TEST:C") not in P.enumerate_all(tx, "-[:INTERACTS_WITH]-")
+        _, label, key, name = S.DIRECT["adverse_reaction"]
+        rows = tx.run(S.direct_q("CAUSES", label, key, name)).data()
+        assert {r["edge_id"] for r in rows if r["edge_id"].startswith("TEST:")} == {"TEST:CAUSES:sider"}
+        assert not tx.run(near_query(["CAUSES", "REPORTED_WITH"], "Reaction"), k="TEST:A").data()
+        assert {r["key"] for r in tx.run(near_query(["CAUSES"], "Reaction"), k="TEST:C").data()} == {"test:affirmed"}
+        assert not tx.run(indication_query(), a=["TEST:A", "TEST:B"], b=["test:cond"]).data()
+    finally:
+        K.set_configuration("full")
+    # back in the full configuration the affirmed label edges return
+    assert _edge_ids(P.enumerate_paths(tx, a, ra, rel_types=["CAUSES"], max_edges=1)) == {"TEST:CAUSES:aff"}
 
 
 # ------------------------------------------------------------------------------------------ post-load -------

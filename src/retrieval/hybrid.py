@@ -37,6 +37,7 @@ from dataclasses import asdict, dataclass, field
 import yaml
 
 from src.ingest.common import get_logger, start_logging
+from src.kg.common import configuration, tagged
 from src.retrieval.common import RETRIEVAL, load_config
 from src.retrieval.graph_retriever import EntityRef, GraphRetriever
 from src.retrieval.intent import estimate
@@ -273,7 +274,7 @@ def check(h: Hybrid, cfg: dict) -> dict:
                "alpha_increasing_in_h_hat": mono_h, "worked_values": worked, "queries": len(res),
                "claims_by_status": tot, "alpha_range": [min(x["alpha"] for x in res), max(x["alpha"] for x in res)],
                "results": res}
-    with open(RETRIEVAL / f"hybrid_check_{cfg['vector']['links']}.json", "w", encoding="utf-8") as f:
+    with open(tagged(RETRIEVAL / f"hybrid_check_{cfg['vector']['links']}.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, default=str)
     log.info("claims by status over the development questions: %s; alpha range %s", tot, summary["alpha_range"])
     return summary
@@ -287,6 +288,8 @@ def main() -> None:
     ap.add_argument("--links", choices=["phase2", "relinked"], help="override config vector.links")
     a = ap.parse_args()
     start_logging(log)
+    from src.kg.common import configuration as _gc, excluded_sources as _ex
+    log.info("graph configuration %s (excluded sources %s)", _gc(), _ex())
     cfg = load_config()
     if a.links:
         cfg["vector"]["links"] = a.links
