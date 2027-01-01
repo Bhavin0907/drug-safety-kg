@@ -24,6 +24,7 @@ Three changes to the graph or the plan were made first, all before any question 
 - **Drug-to-class shape.** A new interaction shape traverses the 2,406 label edges from a drug to a class
   (`phase-4.md`, *Drug-to-class shape*).
 - **Novelty 1 ablation.** The provenance-collapsed ablation was approved.
+- **Inference penalty.** Class-inference interaction paths are scored with a penalty of 0.7, so that a single-sentence class inference ranks below a direct curated interaction (`phase-4.md`, *Inference penalty on class-inference paths*).
 - **Member rule.** The rule for choosing the member drug of a multi-step question was changed from the plan's
   external table to label example lists (step 6.1).
 

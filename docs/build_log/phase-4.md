@@ -25,6 +25,37 @@ FDA-label relations loaded in Phase 2 step 2.8 include 2,406 interaction edges f
 
 **Sensitivity (sensitivity .6, confidence .6, paths .3).** No admissible setting gives an edge or a claim at 1.0. Adverse-reaction and contraindication conclusions are unchanged (ablation order in 482 of 482 settings). For interactions, the ablation order holds in 227 of 482 settings (432 with paths .2). The baseline order is now per-source cap, best path only, de-duplication, and the two largest effects are nearly equal (1 − Jaccard@100 of 0.921 and 0.883 at baseline). In 457 of the 482 settings these two stay first and second, and only their order changes; no single parameter drives the swap (largest correlation with it, 0.17 in absolute value, for the DrugCentral weight). The conclusion that both the cap and noisy-OR aggregation change the interaction ranking substantially holds; which of the two matters more does not.
 
+### Inference penalty on class-inference paths (decision 2027-01-01, before the gold questions were written)
+
+With the drug-to-class shape, a member drug reached through one definite label class statement scored 0.95 × 0.881 = 0.837, above a direct DrugCentral interaction at risk level "significant" (0.9 × 0.7 × 0.979 = 0.617). Class membership is strong evidence when the class is the interaction mechanism ("strong CYP3A4 inhibitors") and weak when it is a therapeutic grouping ("analgesics"), and the path cannot distinguish the two. This is the reasoning that kept the class-analogy shape disabled. A direct assertion about two named drugs is stronger evidence than an inference that covers every member of a class.
+
+A penalty factor was therefore added to the path confidence of every interaction path that reaches a drug through a real class: the enabled inference shapes, class-mediated and drug-to-class. Membership of a single-drug class is an identity link and is not penalised. The factor is 0.7 (`config/confidence.yaml`, `inference_penalty`, confidence `.7`). It acts on paths, not on edges, so no stored c(e) changes. It puts a single-sentence class inference at 0.95 × 0.881 × 0.7 = 0.586, below the direct "significant" value. The condition holds for any factor below 0.617 / 0.837 = 0.737. The factor is varied over [0.5, 0.9] in the sensitivity analysis (sensitivity .7).
+
+A penalty was preferred to a cap on class size. A cap discards real evidence about large classes. The penalty states something true of every inferred claim: it rests on membership, which may or may not be the mechanism.
+
+**Claims.** Scores only fall, and no claim is added or removed. On the full graph 49,290 of the 57,374 interaction claims score lower; on the pre-label graph 10,533 of 16,188 (DrugCentral class-level rows are class inferences too). Adverse reactions and contraindications are unchanged.
+
+| Interaction claims, full graph | p10 | p25 | Median | p75 | p90 | p99 | Largest (claims) | Top-100 set with ties |
+|---|---|---|---|---|---|---|---|---|
+| Before the penalty | 0.418 | | 0.837 | | 0.950 | | 0.99405 (21) | 612 |
+| With the penalty | 0.293 | 0.469 | 0.586 | 0.685 | 0.909 | 0.981 | 0.99405 (17) | 479 |
+
+By support, on the full graph:
+
+| Support | Claims | Median | Largest |
+|---|---|---|---|
+| Direct edges only | 2,309 | 0.950 | 0.950 |
+| Class-mediated DrugCentral paths only | 7,517 | 0.239 | 0.670 |
+| Label drug-to-class paths only | 37,262 | 0.586 | 0.950 |
+
+The largest tie blocks are 18,501 claims at 0.586 (one definite label class statement) and 13,390 at 0.469 (one possible-certainty statement). Single-sentence class inferences now sit below the direct "significant" value, as intended.
+
+Several class statements about the same pair still combine by noisy-OR, up to the per-source cap. The cap is the confidence of the unpenalised label assertion edge, 0.95. So 4,812 claims supported only by class inference score above 0.617, with two to six statements each (median two). A typical case is ibuprofen–naproxen, where labels on both sides warn about "other NSAIDs". Of these, 96 reach the cap of 0.95. This is the intended combination of independent evidence (Novelty 2). The condition the penalty was set for concerns a single statement.
+
+**Sensitivity (sensitivity .7; both configurations drew the same 300 joint settings, 489 admissible each).** No setting gives an edge or a claim at 1.0. The interaction ablation order holds in 394 of 489 settings on the full graph (81%). It held in 227 of 482 with the drug-to-class shape and no penalty, and in 432 of 482 before the shape. On the pre-label graph it holds in 439 of 489 (90%). The full-graph baseline order is again best-path-only, per-source cap, de-duplication (effects 0.889, 0.870, 0.072). Adverse-reaction and contraindication orders hold in all 489 settings in both configurations.
+
+Varied alone, the penalty leaves the full-graph ranking almost unchanged up to 0.70 (Spearman ≥ 0.991, top-20 overlap ≥ 0.981). At 0.767 and above the top-20 overlap drops to 0.035 while Spearman stays at 0.969. The top 20 therefore changes between the grid points 0.70 and 0.77. Whether this is the same crossing as the 0.737 threshold above has not been checked.
+
 ### FAERS evidence strength from IC025
 
 Since step 4.5 the evidence-strength component of a FAERS edge's confidence is computed from the lower 95% bound of the Bayesian information component, IC025, rather than from the lower 95% bound of the reporting odds ratio. The transform is
@@ -179,4 +210,4 @@ Two points are findings rather than noise:
 
 ## Open questions
 
-- **Class-level inference above direct curated assertions** (2027-01-01). Through the drug-to-class shape, a single definite label class statement gives a member drug 0.95 × 0.881 = 0.837, above a direct DrugCentral interaction at risk level "significant" (0.617). Broad label classes make this matter: "Analgesics" has 88 DrugCentral members and "Hormones" 49, so one label sentence supports claims for every member. Options, none applied: a penalty factor for inference shapes, or a cap on class size. Any change must be decided before the Phase 6 gold set is scored.
+- **Class-level inference above direct curated assertions** (resolved 2027-01-01): an inference penalty of 0.7 on class-inference paths (*Inference penalty on class-inference paths*). Still open: whether the penalty should depend on the kind of class (mechanism classes such as CYP inhibitors against therapeutic groupings), which would need a class-kind attribute that the graph does not yet hold.
