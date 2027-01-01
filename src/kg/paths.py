@@ -556,7 +556,10 @@ def main() -> None:
                          g.representative.signature)
             out[f"warfarin_{name}_patterns"] = ps.to_dict() | {"evidence_groups": [g.to_dict() for g in groups]}
             if name == "fluconazole":
-                assert len(groups) == 1 and len(groups[0].members) == 2 and groups[0].representative.edges_n == 1, \
+                # the DrugCentral row's direct edge and its single-drug-class copy collapse to the direct edge; other
+                # groups (FDA-label edges, drug_to_class paths) are separate evidence (since Phase 2 step 2.8)
+                dc = [g for g in groups if any(k.startswith("DrugCentral:ddi_id:") for k in g.key)]
+                assert len(dc) == 1 and len(dc[0].members) == 2 and dc[0].representative.edges_n == 1, \
                     "direct edge and its single-drug-class copy must collapse to the direct edge"
                 log.info("check: warfarin-fluconazole direct edge and class copy (same ddi row) collapse to one")
 

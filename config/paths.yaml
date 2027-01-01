@@ -3,7 +3,7 @@
 # Path lengths are counted in EDGES (relationships) everywhere in this project: a direct interaction is
 # 1 edge; the class-mediated path Drug -> DrugClass - DrugClass <- Drug is 3 edges.
 
-version: paths-2026-12-28.2   # .2: @endpoints identity for DrugCentral contraindications
+version: paths-2027-01-01.3   # .3: drug_to_class shape (FDA-label drug -> class edges); .2: @endpoints identity for DrugCentral contraindications
 
 # ---------------------------------------------------------------------------------------------------------
 # Evidence identity (step 4.3). Noisy-OR combines paths as independent evidence, so two paths whose
@@ -51,6 +51,14 @@ interaction_shapes:
       kind: inference
       enabled: true
       pattern: "-[:IN_CLASS]->(:DrugClass)-[:INTERACTS_WITH]-(:DrugClass)<-[:IN_CLASS]-"
+    # Added 2027-01-01 (decision before any Phase 6 gold question existed): FDA-label interaction edges from
+    # a drug to a DrugClass ("strong CYP3A4 inhibitors", "NSAIDs"; 2,406 edges, Phase 2 step 2.8) assert the
+    # interaction at class level for every member, as the DrugCentral class-level rows of class_mediated do.
+    # 2 edges: A -INTERACTS_WITH- class <-IN_CLASS- B. Membership comes from DrugCentral IN_CLASS edges.
+    - name: drug_to_class
+      kind: inference
+      enabled: true
+      pattern: "-[:INTERACTS_WITH]-(:DrugClass)<-[:IN_CLASS]-"
     # Considered and EXCLUDED (decision 2026-12-28; kept here so the decision is visible and reversible).
     # Both meet the constraints. Reason: class membership and shared targets predict an interaction only
     # when they ARE the mechanism (e.g. both drugs are CYP3A4 substrates and one inhibits CYP3A4), and the
