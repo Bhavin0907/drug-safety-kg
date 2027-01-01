@@ -1,0 +1,60 @@
+{
+  "config": "eval-2027-01-01.1",
+  "seed": 2027,
+  "streams": {
+    "label_single": [
+      2027,
+      1
+    ],
+    "label_multi": [
+      2027,
+      2
+    ],
+    "ddi_single": [
+      2027,
+      3
+    ],
+    "ddi_multi": [
+      2027,
+      4
+    ],
+    "member_order": [
+      2027,
+      5
+    ],
+    "folds": [
+      2027,
+      6
+    ]
+  },
+  "eligible_label_sentences": 90714,
+  "after_phase2_exclusion": 90504,
+  "multi_marker_pool": 9467,
+  "rows": {
+    "label_single": 480,
+    "label_multi": 320,
+    "ddi_single": 120,
+    "ddi_multi": 120,
+    "seeds": 30
+  },
+  "single_rows_by_group": {
+    "boxed_warning": 80,
+    "contraindications": 80,
+    "warnings": 80,
+    "drug_interactions": 80,
+    "adverse_reactions": 80,
+    "mechanism_of_action": 80
+  },
+  "multi_rows_by_group": {
+    "drug_interactions": 80,
+    "contraindications": 80,
+    "warnings": 80,
+    "boxed_warning": 80
+  },
+  "targets": {
+    "label_single": 50,
+    "label_multi": 50,
+    "ddi_single": 25,
+    "ddi_multi": 25
+  }
+}

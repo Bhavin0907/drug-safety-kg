@@ -1,0 +1,136 @@
+# Phase 6 evaluation protocol (pre-registration). Read by src/eval/*.
+#
+# Written and committed 2027-01-01, BEFORE any gold question exists, from docs/eval/phase6_plan.md as
+# approved (decisions 2027-01-01: drug_to_class shape added first; provenance-collapsed ablation approved;
+# five-fold cross-fitting; budget 10 and the three primary comparisons; 30 seed sentences, questions and
+# keys written fresh). Any change after the gold set is frozen is recorded here with its date and reason,
+# and results under the original protocol are reported beside it.
+
+version: eval-2027-01-01.1
+seed: 2027   # root of every Phase 6 random stream; each stage uses [seed, stage] so stages are independent
+
+# ----------------------------------------------------------------------------------------------- gold set
+gold:
+  targets:                       # accepted questions; stop screening a pool once its target is met
+    label_single: 50
+    label_multi: 50
+    ddi_single: 25
+    ddi_multi: 25
+  streams:                       # [seed, n]
+    label_single: [2027, 1]
+    label_multi: [2027, 2]
+    ddi_single: [2027, 3]
+    ddi_multi: [2027, 4]
+    member_order: [2027, 5]      # candidate member drugs are shuffled with [2027, 5, <question id hash>]
+    folds: [2027, 6]
+
+  # Label population: the Phase 2 gold population (src/extract/gold_sample.py): kind == sentence, not in
+  # highlights, not in a table or table-like, not a duplicate, 4 to 100 tokens; the six section groups.
+  # The 210 Phase 2 sample sentences are excluded, except the 30 question seeds, which form their own pool.
+  label_single:
+    section_groups: [boxed_warning, contraindications, warnings, drug_interactions, adverse_reactions,
+                     mechanism_of_action]
+    per_group_quota: 9           # at most 9 accepted per section group (ceil(50 / 6)); then skip that group
+    rows_per_group: 80           # rows written to the sheet per group, in draw order (more can be drawn)
+  label_multi:
+    section_groups: [drug_interactions, contraindications, warnings, boxed_warning]
+    per_group_quota: 13          # ceil(50 / 4)
+    rows_per_group: 80
+    # A sentence enters the multi-step pool if it contains one of these markers of a class- or
+    # enzyme-level statement (case-insensitive, whole words; a trailing "s" allowed). Fixed before the draw,
+    # written from general pharmacology wording, not from the graph's class names.
+    markers: [inhibitor, inducer, substrate, CYP, cytochrome P450, P-gp, P-glycoprotein, OATP, BCRP,
+              transporter, agents, drugs that, medications that, products that, other]
+  seeds:
+    # The 30 Phase 2 sentences marked qa_seed = yes (data/processed/annotation/gold_first_annotation.json).
+    # Screened first; an accepted seed question counts toward label_single or label_multi by the step type
+    # of the question written. Drafts and relation annotations are model output and are not shown.
+    report_with_and_without: true
+
+  # DDIExtraction 2013, test split only (used before only for scoring; the training split stays free for a
+  # pair-level extraction rule). Positive pairs (ddi = true). At most one question per sentence.
+  ddi_single:
+    split: test
+    entity_types: [drug, brand]  # both entities
+    rows: 120
+  ddi_multi:
+    split: test
+    group_entity: group          # exactly one entity of type group; the other drug or brand
+    rows: 120
+
+  # Multi-step questions: the member that instantiates a class or enzyme statement is chosen by rule.
+  # `python -m src.eval.gold_tool members "<phrase>" --qid <id>` lists label sentences from OTHER labels
+  # containing the phrase, in a seeded order fixed by the question id, sentences that look as if they
+  # name a member (example list, "is a") first. The writer stops at the first sentence that names a member
+  # with the property at the level the source needs: from an example list, the first single drug not
+  # named in the source sentence; from a description, the drug described. That sentence is the second
+  # record (a label sentence, so both hops are retrievable). None of 10 qualifies: skip (no_member).
+  # (Changed 2027-01-01 before any question was written, from the plan's FDA-table rule: openFDA
+  # pharmacologic classes do not separate strong from moderate inhibitors, and label example lists do.)
+  member_rule:
+    max_candidates: 10
+    exclude: [the source sentence's own label, its label drugs, drugs named in the source sentence]
+
+  writing_rules: docs/eval/question_guidelines.md
+  validation: [identifier format, identifier in the lookup vocabularies, evidence ids exist,
+               question unique, no graph lookup]
+
+# ----------------------------------------------------------------------------------------- systems
+configurations: [full, pre_label]          # src.kg.common graph configurations
+vector_models: [medcpt, bge_base, bm25]    # in-pipeline comparison; S_vector background recalibrated per model
+systems:
+  bm25_only: passages only
+  dense_medcpt_only: passages only
+  dense_bge_only: passages only
+  name_match: reference row (passages containing both key names first)
+  graph_only: alpha = 1
+  fixed_hybrid: alpha = 0.5
+  method_handset: alpha(q), Phase 5 parameters
+  method_tuned: alpha(q), tuned by cross-fitting under the same hard constraints
+
+# ----------------------------------------------------------------------------------------- measures
+measures:
+  claim_recall_at: [1, 5, 10]              # a claim matches when family, subject and object ids match the key
+  passage_recall_at: [1, 5, 10]            # gold sentence (and second record), label questions only
+  passage_mrr: true
+  passage_ndcg_at: 10
+  budget:
+    B: 10                                  # primary; fixed 2027-01-01 by reasoning, not tuned
+    curve: [1, 20]
+    items: "graph claim scored alpha * S_graph; passage scored (1 - alpha) * S_vector; filled by score"
+    metric: gold evidence coverage (gold claim or gold sentence within B)
+  threshold:
+    sweep: [0.0, 1.0, 0.01]                # global tau over fused S; coverage vs mean context size, and its area
+    operating_point: tuned on the training folds
+  context_coverage: true
+  lexical_overlap_tertiles: true           # question vs gold sentence token overlap
+
+cross_fitting:
+  folds: 5
+  stratify_by: [source, step]
+  tuned: [alpha parameters, tau]
+
+statistics:
+  bootstrap: {resamples: 2000, seed: [2027, 7], level: 0.95, unit: question}
+  primary:                                 # Holm correction across these three
+    P1: adaptive alpha (hand-set and tuned) vs fixed 0.5, budget coverage at B = 10, all questions
+    P2: method vs best single channel, context coverage, multi-step questions
+    P3: method full vs pre_label, context coverage, DDIExtraction questions
+  secondary: everything else, with intervals and without significance claims
+
+# Stopping rule (user, 2027-01-01): build 150 questions, compute P1 only, stop and report. The decision on
+# a second batch is made on P1 alone, before any other result is computed.
+stop_after: P1
+
+# ----------------------------------------------------------------------------------------- ablations
+ablations:
+  phase5_fixed: [fixed_50_50, alpha_intent_only, alpha_hhat_only, alpha_E_only, h_g_for_hhat,
+                 no_near_match, verbalised_edges_in_vector_index]
+  novelty2: best_path_only                 # primary; Phase 4 secondaries: no_dedup, no_source_cap, no_flags,
+                                           # no_absence, ror_evidence
+  novelty1: provenance_collapsed           # approved 2027-01-01: parallel edges of a pair and type merged into
+                                           # one edge with the maximum confidence; per-source structure and
+                                           # disagreement markers removed
+variants:                                  # Phase 5 open items, secondary
+  - support_own_labels_only
+  - bm25_stemming
