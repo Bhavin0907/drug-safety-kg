@@ -29,7 +29,7 @@ FDA-label relations loaded in Phase 2 step 2.8 include 2,406 interaction edges f
 
 With the drug-to-class shape, a member drug reached through one definite label class statement scored 0.95 × 0.881 = 0.837, above a direct DrugCentral interaction at risk level "significant" (0.9 × 0.7 × 0.979 = 0.617). Class membership is strong evidence when the class is the interaction mechanism ("strong CYP3A4 inhibitors") and weak when it is a therapeutic grouping ("analgesics"), and the path cannot distinguish the two. This is the reasoning that kept the class-analogy shape disabled. A direct assertion about two named drugs is stronger evidence than an inference that covers every member of a class.
 
-A penalty factor was therefore added to the path confidence of every interaction path that reaches a drug through a real class: the enabled inference shapes, class-mediated and drug-to-class. Membership of a single-drug class is an identity link and is not penalised. The factor is 0.7 (`config/confidence.yaml`, `inference_penalty`, confidence `.7`). It acts on paths, not on edges, so no stored c(e) changes. It puts a single-sentence class inference at 0.95 × 0.881 × 0.7 = 0.586, below the direct "significant" value. The condition holds for any factor below 0.617 / 0.837 = 0.737. The factor is varied over [0.5, 0.9] in the sensitivity analysis (sensitivity .7).
+A penalty factor was therefore added to the path confidence of every interaction path that reaches a drug through a real class: the enabled inference shapes, class-mediated and drug-to-class. Membership of a single-drug class is an identity link and is not penalised. The factor is 0.7 (`config/confidence.yaml`, `inference_penalty`, confidence `.7`). It acts on paths, not on edges, so no stored c(e) changes. It puts a single-sentence class inference at 0.95 × 0.881 × 0.7 = 0.586, below the direct "significant" value. The condition holds for any factor below the threshold f\* = 0.70 / 0.95 = 0.737 (named below). The factor is varied over [0.5, 0.9] in the sensitivity analysis (sensitivity .7).
 
 A penalty was preferred to a cap on class size. A cap discards real evidence about large classes. The penalty states something true of every inferred claim: it rests on membership, which may or may not be the mechanism.
 
@@ -54,7 +54,33 @@ Several class statements about the same pair still combine by noisy-OR, up to th
 
 **Sensitivity (sensitivity .7; both configurations drew the same 300 joint settings, 489 admissible each).** No setting gives an edge or a claim at 1.0. The interaction ablation order holds in 394 of 489 settings on the full graph (81%). It held in 227 of 482 with the drug-to-class shape and no penalty, and in 432 of 482 before the shape. On the pre-label graph it holds in 439 of 489 (90%). The full-graph baseline order is again best-path-only, per-source cap, de-duplication (effects 0.889, 0.870, 0.072). Adverse-reaction and contraindication orders hold in all 489 settings in both configurations.
 
-Varied alone, the penalty leaves the full-graph ranking almost unchanged up to 0.70 (Spearman ≥ 0.991, top-20 overlap ≥ 0.981). At 0.767 and above the top-20 overlap drops to 0.035 while Spearman stays at 0.969. The top 20 therefore changes between the grid points 0.70 and 0.77. Whether this is the same crossing as the 0.737 threshold above has not been checked.
+Varied alone, the penalty leaves the full-graph ranking almost unchanged up to 0.70 (Spearman ≥ 0.991, top-20 overlap ≥ 0.981). At 0.767 and above the top-20 overlap drops to 0.035 while Spearman stays at 0.969. The grid points 0.70 and 0.77 bracket two different thresholds. Both were located on a 0.001 grid with all other parameters at baseline (`src/kg/inference_threshold.py`, output `data/processed/kg/inference_threshold.json`). This was done on 2027-01-01, before any Phase 6 gold question existed.
+
+*The threshold f\* = 0.737 for the inference penalty.* This is the point the penalty was set against. Let m = w_DrugCentral × recency_DrugCentral = 0.881, the confidence of a DrugCentral class-membership edge. A claim resting on one definite label class statement scores 0.95 × m × f. A direct DrugCentral interaction at risk level "significant" scores m × 0.7. The DrugCentral weight and recency cancel, so the two are equal at f\* = 0.70 / 0.95 = 0.7368, whatever value either parameter takes. Above f\*, the block of 18,501 single-statement drug-to-class claims moves as a whole above the 1,804 claims fixed at the "significant" value; below it, the block sits beneath them. Measured over all interaction claims, Spearman against the baseline falls from 0.999 to 0.975 between f = 0.736 and 0.737, and all 18,501 crossing claims are single-group drug-to-class claims. The crossing barely reaches the top of the ranking: it adds one claim to the top-20 set with ties (itraconazole–fentanyl), giving top-20 overlap 0.988. The baseline 0.7 lies below f\*, and the sensitivity range [0.5, 0.9] straddles it. As with s\* in Phase 2, f\* is a stated property of the configuration. One label class statement ranks below a direct curated "significant" interaction only while the penalty lies below the ratio of the "significant" strength to the label weight. Any recalibration of the penalty, the label weight or the DrugCentral risk-level strengths must say on which side of f\* it falls.
+
+*The threshold f\*\* ≈ 0.762 is where the top-20 collapse happens.* The top-20 collapse is not the f\* crossing. At the baseline, the top 20 with ties consists of the 17 claims at 0.99405 and the whole tie block at 0.98964: a definite label edge plus a DrugCentral "avoid combination" or "critical" edge (0.9 × m = 0.793). The block has 462 claims at the baseline, and the set holds 479. Because the 20th position falls inside this block, the set shrinks to 20 as soon as three claims score above it. Three claims do so at f\*\*: tranylcypromine–desvenlafaxine, vortioxetine–isocarboxazid and fluvoxamine–isocarboxazid. Each has:
+
+- a DrugCentral "avoid combination" or "critical" edge (0.793);
+- a DrugCentral class-mediated path, which raises the DrugCentral cap to m;
+- a direct label edge of lower certainty (0.95 × 0.8 = 0.76);
+- one definite label class statement.
+
+Their score, 1 − (1 − 0.76)(1 − 0.95 m f)(1 − m), equals the tie value 1 − (1 − 0.95)(1 − 0.9 m) at f\*\* = [1 − 0.05 (1 − 0.9 m) / (0.24 (1 − m))] / (0.95 m) = 0.7619.
+
+Measured between f = 0.761 and 0.762:
+
+| Measure | f = 0.761 | f = 0.762 |
+|---|---|---|
+| Claims entering the top 20 | | 3 |
+| Claims leaving the top 20 | | 518 |
+| Top-20 set size | 535 | 20 |
+| Top-20 overlap with baseline | | 0.035 |
+| Score of the three claims | | 0.9896441 (tie value 0.9896407) |
+| Spearman against baseline | 0.975 | 0.975 |
+
+The three claims clear the tie value by 3.4 × 10⁻⁶. The top-100 overlap moves only from 0.895 to 0.890, because the top-100 boundary still falls inside the block. Its earlier decline from 1.0 reflects claims joining the 0.98964 block at f = 0.717 (5), 0.737 (1), 0.747 (37) and 0.755 (13). f\*\* is therefore an effect of measuring top-k sets with ties, not a change in the evidence ordering. No claim's score falls, and 518 claims leave the set only because its boundary moves just above their shared value. For this parameter, top-20 overlap is not a reliable indicator of a qualitative change. Spearman locates the change, at f\*.
+
+On the pre-label graph neither threshold exists: it has no label edges, so no label class statement and no 0.98964 block. Over [0.5, 0.9] the top-20 set changes once, by one entering claim at f = 0.829 (overlap 0.991).
 
 ### FAERS evidence strength from IC025
 
