@@ -128,7 +128,8 @@ class GraphResult:
 def _group_dict(g: P.EvidenceGroup, gs: S.GroupScore) -> dict:
     r = g.representative
     return {"path_confidence": gs.path_confidence, "source": gs.source,
-            "assertion_confidence": gs.assertion_confidence, "evidence_key": g.key, "members": len(g.members),
+            "assertion_confidence": gs.assertion_confidence, "inference_factor": gs.inference_factor,
+            "evidence_key": g.key, "members": len(g.members),
             "path": {"signature": r.signature, "edges_n": r.edges_n, "shape": r.shape, "kind": r.kind,
                      "nodes": [asdict(n) for n in r.nodes],
                      "edges": [{"type": e.type, "traversed": e.traversed, "from": e.from_key, "to": e.to_key,

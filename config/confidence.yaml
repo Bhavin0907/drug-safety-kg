@@ -6,7 +6,7 @@
 # writes w_source, evidence_strength, recency and confidence as separate properties on every edge, so
 # changing a value here and re-running that script updates the graph without reloading any data.
 
-version: provisional-2026-12-31.6   # .6: FDA-label weight 0.95, no certainty; .5: FDA-label rules (Phase 2 step 2.8); .4: recency floor 0.7; .3: exact zeros need E >= 3; .2: flags, absence (4.7)
+version: provisional-2027-01-01.7   # .7: inference penalty 0.7 on class-inference paths; .6: FDA-label weight 0.95, no certainty; .5: FDA-label rules (Phase 2 step 2.8); .4: recency floor 0.7; .3: exact zeros need E >= 3; .2: flags, absence (4.7)
 # .5 adds rules for FDA-label edges only and changes no value for any other source. It is applied with
 # `python -m src.kg.confidence --source "FDA label"`, so curated and FAERS edges keep the values (and
 # confidence_params .4) recorded in the pre-label snapshot (docs/kg/snapshots/pre_label_edges.json).
@@ -54,6 +54,21 @@ recency:
   # DrugCentral on w_source x recency and break the evidence ranking above.
   # A source date after the reference date (64 label relations, up to 2027-01-01) counts as age 0.
   current_version_sources: ["FDA label"]
+
+# Inference penalty (decision 2027-01-01, before any Phase 6 gold question was written). A factor on the
+# path confidence of every interaction path that reaches a drug through membership of a real class
+# (enabled shapes of kind "inference": class_mediated, drug_to_class; membership of a single-drug class is
+# an identity link and does not count). Class membership is strong evidence when the class IS the
+# interaction mechanism ("strong CYP3A4 inhibitors") and weak when it is a therapeutic grouping
+# ("analgesics"), and the path cannot tell which: the reasoning that keeps class_analogy disabled. A direct
+# assertion about two named drugs is stronger than an inference covering every member of a class. A
+# penalty is preferred to a class-size cap: a cap discards real evidence about large classes, the penalty
+# states what is true of every inferred claim. Applied by src/kg/scoring.py to paths, not to edges (c(e)
+# is unchanged). Set so that one definite label class statement (0.95 x 0.881 = 0.837 before the factor)
+# falls below a direct DrugCentral interaction at risk level "significant" (0.9 x 0.7 x 0.979 = 0.617):
+# factor < 0.617 / 0.837 = 0.737.
+inference_penalty:
+  factor: 0.7
 
 # Evidence strength in [0, 1], computed from the source's own evidence fields on the edge.
 evidence_strength:

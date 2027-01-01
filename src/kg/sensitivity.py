@@ -290,18 +290,19 @@ def main() -> None:
 
     def ablated(f: str, a: str, cfg: dict, c: np.ndarray) -> np.ndarray:
         t = tables[f]
+        fi = cfg["inference_penalty"]["factor"]
         if a == "no_dedup":
-            return t.score(c, dedup=False)
+            return t.score(c, dedup=False, inference_factor=fi)
         if a == "best_path_only":
-            return t.score(c, combine="max")
+            return t.score(c, combine="max", inference_factor=fi)
         if a == "no_flags":
-            return t.score(model.conf(cfg, flags=False))
+            return t.score(model.conf(cfg, flags=False), inference_factor=fi)
         if a == "no_absence":
-            return t.score(model.conf(cfg, absence=False))
+            return t.score(model.conf(cfg, absence=False), inference_factor=fi)
         if a == "ror_evidence":
-            return t.score(model.conf(cfg, ror=True))
+            return t.score(model.conf(cfg, ror=True), inference_factor=fi)
         if a == "no_source_cap":
-            return t.score(c, cap=False)
+            return t.score(c, cap=False, inference_factor=fi)
         raise SystemExit(f"unknown ablation {a}")
 
     rows, top_ranks = [], {f: [] for f in tables}
@@ -324,7 +325,7 @@ def main() -> None:
                | {f"value:{p}": v for p, v in st["values"].items()})
         row["max_edge_confidence"] = float(c.max())
         for f, t in tables.items():
-            sc = t.score(c)
+            sc = t.score(c, inference_factor=cfg["inference_penalty"]["factor"])
             row[f"{f}:max_score"] = float(sc.max())
             row[f"{f}:tied_at_max_score"] = int((sc == sc.max()).sum())
             for m, v in compare(base[f], sc, ks).items():

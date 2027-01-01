@@ -63,8 +63,22 @@ def assertion_edge(path: P.Path, scfg: dict) -> P.EdgeStep:
     return a[0]
 
 
-def path_confidence(path: P.Path) -> float:
-    return math.prod(e.components["confidence"] for e in path.edges)
+CONFIDENCE = REPO_ROOT / "config" / "confidence.yaml"
+
+
+def inference_factor_config() -> float:
+    """The inference penalty of config/confidence.yaml (1.0 if absent)."""
+    c = yaml.safe_load(CONFIDENCE.read_text(encoding="utf-8"))
+    return float(c.get("inference_penalty", {}).get("factor", 1.0))
+
+
+def path_factor(path: P.Path, inference_factor: float) -> float:
+    return inference_factor if P.is_class_inference(path) else 1.0
+
+
+def path_confidence(path: P.Path, inference_factor: float = 1.0) -> float:
+    """Product of c(e) along the path, times the inference penalty for a class-inference path."""
+    return math.prod(e.components["confidence"] for e in path.edges) * path_factor(path, inference_factor)
 
 
 def noisy_or(values) -> float:
@@ -80,6 +94,7 @@ class GroupScore:
     edge_ids: list[str]
     evidence_key: list[str]
     members: int
+    inference_factor: float = 1.0       # penalty applied to this path (1.0: not a class inference)
 
 
 @dataclass
@@ -95,14 +110,16 @@ class ClaimScore:
                 "per_source": self.per_source, "groups": [g.__dict__ for g in self.groups]}
 
 
-def score_paths(paths: list[P.Path], cfg: dict, scfg: dict) -> ClaimScore:
-    """Noisy-OR over the de-duplicated evidence groups of one claim's paths, with the per-source cap."""
+def score_paths(paths: list[P.Path], cfg: dict, scfg: dict, inference_factor: float | None = None) -> ClaimScore:
+    """Noisy-OR over the de-duplicated evidence groups of one claim's paths, with the per-source cap.
+    inference_factor: the inference penalty (default: config/confidence.yaml)."""
+    f = inference_factor_config() if inference_factor is None else inference_factor
     groups = []
     for g in P.dedup(paths, cfg):
         r = g.representative
         a = assertion_edge(r, scfg)
-        groups.append(GroupScore(path_confidence(r), a.core["source"], a.components["confidence"], r.signature,
-                                 [e.core["edge_id"] for e in r.edges], g.key, len(g.members)))
+        groups.append(GroupScore(path_confidence(r, f), a.core["source"], a.components["confidence"], r.signature,
+                                 [e.core["edge_id"] for e in r.edges], g.key, len(g.members), path_factor(r, f)))
     groups.sort(key=lambda g: (-g.path_confidence, g.edge_ids))
     per = {}
     for src in sorted({g.source for g in groups}):
@@ -134,8 +151,10 @@ class _Pack:
     cs_claim_start: first block of each claim
     """
 
-    def __init__(self, items: list[tuple[int, int, list[int], int]], n_claims: int):
+    def __init__(self, items: list[tuple], n_claims: int):
         items = sorted(items, key=lambda x: (x[0], x[1]))
+        # 5th element: the path is a class inference (inference penalty applies); absent means no
+        self.inference = np.array([bool(x[4]) if len(x) > 4 else False for x in items], dtype=bool)
         self.claim = np.array([x[0] for x in items], dtype=np.int64)
         self.src = np.array([x[1] for x in items], dtype=np.int64)
         lens = np.array([len(x[2]) for x in items], dtype=np.int64)
@@ -150,8 +169,9 @@ class _Pack:
         if len(np.unique(self.claim)) != n_claims:
             raise ValueError("a claim without evidence")
 
-    def score(self, conf: np.ndarray, combine: str, cap: bool) -> np.ndarray:
+    def score(self, conf: np.ndarray, combine: str, cap: bool, inference_factor: float = 1.0) -> np.ndarray:
         pc = np.multiply.reduceat(conf[self.edge], self.start)      # path confidence = product along the chain
+        pc = np.where(self.inference, pc * inference_factor, pc)     # inference penalty on class-inference paths
         if combine == "max":
             return np.maximum.reduceat(pc, self.claim_start)
         if combine != "noisy_or":
@@ -174,14 +194,19 @@ class ClaimTable:
     Items are (claim index, source code, edge indices of the path, edge index of the assertion edge).
     """
 
-    def __init__(self, claims: pd.DataFrame, groups: list, allpaths: list, cap: bool = True):
+    def __init__(self, claims: pd.DataFrame, groups: list, allpaths: list, cap: bool = True,
+                 inference_factor: float | None = None):
         self.claims = claims.reset_index(drop=True)
         self.g, self.p = _Pack(groups, len(self.claims)), _Pack(allpaths, len(self.claims))
         self.cap = cap
+        self.inference_factor = inference_factor_config() if inference_factor is None else inference_factor
 
-    def score(self, conf: np.ndarray, dedup: bool = True, combine: str = "noisy_or", cap: bool | None = None) -> np.ndarray:
-        """Claim scores for edge confidences `conf` (indexed like the edge universe)."""
-        return (self.g if dedup else self.p).score(conf, combine, self.cap if cap is None else cap)
+    def score(self, conf: np.ndarray, dedup: bool = True, combine: str = "noisy_or", cap: bool | None = None,
+              inference_factor: float | None = None) -> np.ndarray:
+        """Claim scores for edge confidences `conf` (indexed like the edge universe); inference_factor overrides
+        the configured inference penalty (sensitivity analysis)."""
+        f = self.inference_factor if inference_factor is None else inference_factor
+        return (self.g if dedup else self.p).score(conf, combine, self.cap if cap is None else cap, f)
 
     def n_groups(self) -> np.ndarray:
         return self.g.counts()
@@ -229,7 +254,8 @@ def interaction_table(session, cfg: dict, scfg: dict, eidx: dict[str, int], srcs
                        "b_name": ps[0].nodes[-1].name})
         def item(p):
             a = assertion_edge(p, scfg)
-            return (i, srcs[a.core["source"]], [eidx[e.core["edge_id"]] for e in p.edges], eidx[a.core["edge_id"]])
+            return (i, srcs[a.core["source"]], [eidx[e.core["edge_id"]] for e in p.edges], eidx[a.core["edge_id"]],
+                    P.is_class_inference(p))
         groups.extend(item(g.representative) for g in P.dedup(ps, cfg))
         allp.extend(item(p) for p in ps)
         kinds.append(",".join(sorted({p.shape for p in ps})))

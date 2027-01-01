@@ -59,6 +59,7 @@ def test_every_source_weight_is_below_one():
     strengths = {k: v for k, v in cfg["evidence_strength"].items() if k != "FAERS"}   # FAERS: a formula below 1
     assert max(values(strengths)) <= 1
     assert cfg["recency"]["floor"] <= 1
+    assert 0 < float(cfg["inference_penalty"]["factor"]) <= 1   # a path factor, never above 1
     assert max(values(cfg.get("flag_penalties", {}))) <= 1
     assert max(cfg["absence_evidence"][r]["factor"] for r in ("faers_no_disproportionality", "faers_exact_zero")) <= 1
 

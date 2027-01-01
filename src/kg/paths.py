@@ -412,6 +412,15 @@ def edge_identifiers(edge: EdgeStep, a: NodeInfo, b: NodeInfo, cfg: dict) -> lis
     return ids
 
 
+def is_class_inference(path: Path) -> bool:
+    """An interaction path of an inference shape that passes through a real class (not a single-drug class,
+    whose membership is an identity link). Such paths get the inference penalty (config/confidence.yaml)."""
+    if path.kind != "inference":
+        return False
+    return any(n.label == "DrugClass" and not (n.attrs.get("is_group") is not None and not n.attrs["is_group"])
+               for n in path.nodes[1:-1])
+
+
 def evidence_key(path: Path, cfg: dict) -> tuple[str, ...]:
     ids = set()
     for e, a, b in zip(path.edges, path.nodes, path.nodes[1:]):
